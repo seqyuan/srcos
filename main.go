@@ -691,8 +691,13 @@ func runServer(opts options) {
 	// the already-running check / bind would let a failed start overwrite
 	// state.yaml with a port we never bound, corrupting the running gateway's
 	// recorded port for `status` and future default starts.
-	config.PersistServerConfig(statePath, opts.host, opts.port, opts.trustedProxy, opts.title,
-		state.Server.TLSCert, state.Server.TLSKey)
+	if err := config.PersistServerConfig(statePath, opts.host, opts.port, opts.trustedProxy, opts.title,
+		state.Server.TLSCert, state.Server.TLSKey); err != nil {
+		// The listener is already bound: do not fail the start, but never hide
+		// the failure either — `srcos status` and the next start would otherwise
+		// read a stale port/title with no trace of why.
+		log.Printf("[srcos] WARNING: could not persist server settings to %s: %v", statePath, err)
+	}
 
 	// Start config scanner
 	stopScan := make(chan struct{})

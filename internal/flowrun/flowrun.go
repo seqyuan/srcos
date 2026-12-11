@@ -33,6 +33,7 @@ import (
 	"github.com/seqyuan/srcos/internal/job"
 	"github.com/seqyuan/srcos/internal/runtime"
 	"github.com/seqyuan/srcos/internal/safefs"
+	"github.com/seqyuan/srcos/internal/storage"
 	"github.com/seqyuan/srcos/internal/tool"
 )
 
@@ -199,7 +200,74 @@ func (r *Runner) Plan(f *flow.Flow, samples *flow.Samples, params map[string]str
 	if err != nil {
 		return nil, nil, err
 	}
+	// Planning is where a bad value can still stop the whole run: a flow that
+	// fails validation here submits nothing, and `--dry-run` reports the same
+	// error a real run would. Run re-checks each unit in submit as well, because
+	// a caller may hand it a plan it did not produce.
+	if err := r.validateUnitPaths(units); err != nil {
+		return nil, nil, err
+	}
 	return units, manifests, nil
+}
+
+// validateUnitPaths re-checks the storage binding of path parameters the user or
+// the sample table supplied.
+//
+// A direct submission is checked by runtime.ValidatePathParams; a flow used to
+// skip that check entirely — its nodes only went through job.Validate, so an
+// exposed `from: data` path input accepted `/etc` from the operator or from a
+// sample-table cell. The rule must be the same one (ADR-020: what the picker
+// cannot offer, the write path must not accept), so this calls the same helper
+// with the same rules rather than growing a second copy.
+func (r *Runner) validateUnitPaths(units []flow.Unit) error {
+	for _, u := range units {
+		if err := r.validateUnitPathParams(u); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateUnitPathParams checks one unit, restricted to the inputs whose value
+// came from the user or the sample table. The platform-generated paths (an
+// upstream output binding, the node's own output mapping) are not storage
+// paths — they live under /flow — and are deliberately left alone.
+func (r *Runner) validateUnitPathParams(u flow.Unit) error {
+	if u.Tool == nil {
+		return nil
+	}
+	var names []string
+	for _, in := range u.Tool.Interface.Inputs {
+		source, known := u.ParamSources[in.Name]
+		if known && !source.NeedsPathValidation() {
+			continue
+		}
+		// An unknown source is treated as caller-supplied, not as platform
+		// wiring: a unit built outside Plan must not be able to skip the check
+		// by omitting provenance. A param the plan did not fill is absent here
+		// (the tool's own default applies), so it is not checked.
+		if _, present := u.Params[in.Name]; !present {
+			continue
+		}
+		names = append(names, in.Name)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	if err := runtime.ValidatePathInputs(u.Tool, u.Params, names, r.storages()); err != nil {
+		return fmt.Errorf("node %q sample %s: %v", u.Node, u.Segment, err)
+	}
+	return nil
+}
+
+// storages is the provider the flow's write path validates against: the runner's
+// own, so the CLI and the gateway (whose runner comes from the supervisor) check
+// the same declarations.
+func (r *Runner) storages() storage.Provider {
+	if r.Opts.Runner == nil {
+		return nil
+	}
+	return r.Opts.Runner.Options().Storages
 }
 
 // pathForm renders a platform path the way one node's tool will see it.
@@ -318,7 +386,11 @@ func (r *Runner) Run(ctx context.Context, f *flow.Flow, plan []flow.Unit, record
 		return err
 	}
 
-	// Node status, seeded from the record so a resume is a continuation.
+	// Node status, seeded from the record so a resume is a continuation. A
+	// resume of a failed run retries the failed node and the nodes that were
+	// skipped only because it failed; a first run has no failed nodes and this
+	// is a no-op.
+	r.resetFailedForResume(f, record)
 	status := map[string]string{}
 	for i := range record.Nodes {
 		status[record.Nodes[i].ID] = record.Nodes[i].State
@@ -326,7 +398,11 @@ func (r *Runner) Run(ctx context.Context, f *flow.Flow, plan []flow.Unit, record
 
 	units := make([]*unit, 0, len(plan))
 	for _, u := range plan {
-		units = append(units, &unit{plan: u})
+		// The retry budget is per sample unit and persisted in the record.
+		// Starting the counter at zero on a resume would hand every resubmitted
+		// unit a fresh budget (flow-spec §5.3), and re-running a unit that had
+		// already exhausted it would never converge.
+		units = append(units, &unit{plan: u, attempts: record.Node(u.Node).UnitAttempts(u.Segment)})
 	}
 
 	// Node-level progress, derived from the units after every result.
@@ -639,6 +715,64 @@ func (r *Runner) Run(ctx context.Context, f *flow.Flow, plan []flow.Unit, record
 	return r.save(record)
 }
 
+// resetFailedForResume clears a previous run's failure so `flow resume` really
+// retries it.
+//
+// A failed node keeps its `failed` state in the record; without this, Run's
+// "a failed node stops launching new units" guard would skip it forever, and
+// `flow resume` would only ever retry nodes left `pending` by a crash. The
+// nodes that were skipped *because* an upstream failed are reset too: they were
+// never attempted, so leaving them skipped would make a resumed run end
+// `succeeded` without running half the DAG.
+//
+// Nodes that succeeded (signed or recorded) and `when: always` nodes that ran
+// are left alone. This only mutates the in-memory record for this resume; the
+// caller persists it with the run's owner update.
+func (r *Runner) resetFailedForResume(f *flow.Flow, record *flow.Run) {
+	failed := map[string]bool{}
+	for i := range record.Nodes {
+		if record.Nodes[i].State == flow.NodeFailed {
+			failed[record.Nodes[i].ID] = true
+		}
+	}
+	if len(failed) == 0 {
+		return
+	}
+
+	// Downstream closure over the flow graph, so a chain of skipped nodes is
+	// reset as a whole (the record does not store why a node was skipped).
+	downstream := make(map[string]bool, len(failed))
+	for id := range failed {
+		downstream[id] = true
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, node := range f.Nodes {
+			if downstream[node.ID] {
+				continue
+			}
+			for _, dep := range node.DependsOn {
+				if downstream[dep] {
+					downstream[node.ID] = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
+
+	for i := range record.Nodes {
+		ns := &record.Nodes[i]
+		switch {
+		case ns.State == flow.NodeFailed,
+			ns.State == flow.NodeSkipped && downstream[ns.ID]:
+			ns.State = flow.NodePending
+			ns.Error = ""
+			ns.EndedAt = time.Time{}
+		}
+	}
+}
+
 // settleNode derives a node's state from its units and writes the sign file when
 // the node is done.
 func (r *Runner) settleNode(f *flow.Flow, record *flow.Run, ns *flow.NodeState, units []*unit, status map[string]string, cancelled bool) error {
@@ -886,6 +1020,13 @@ func (r *Runner) submit(ctx context.Context, unit flow.Unit) (string, error) {
 	if err := job.Validate(j, unit.Tool); err != nil {
 		return "", err
 	}
+	// The same storage/type check a direct submission gets. Plan already ran it,
+	// but submit is where a job would actually be written: a caller that built a
+	// unit by hand must not be able to skip the check, and nothing may be written
+	// when it fails.
+	if err := r.validateUnitPathParams(unit); err != nil {
+		return "", err
+	}
 	// The drop-box directory is the queue, and the flow runner is a consumer of
 	// it exactly like a human running `srcos job run`: one code path, one set of
 	// guarantees (sandbox, limits, instance record, audit).
@@ -936,6 +1077,15 @@ func (r *Runner) StopRun(ctx context.Context, f *flow.Flow, runID string) (int, 
 		// Stopping needs only the instance record: a tool that has since been
 		// removed must not block cancelling its runs.
 		for _, jobID := range record.Nodes[i].JobIDs {
+			// The run record is under /flow, which every sandbox mounts rw; a
+			// tool can edit it. InstanceID embeds this value in a path, so a
+			// separator or ".." here would resolve an instance record outside
+			// data/instances (for example another user's). Ids SRCOS writes are
+			// generated by job.NewID and always pass this check.
+			if !job.ValidID(jobID) {
+				problems = append(problems, fmt.Sprintf("run record has an invalid job id %q", jobID))
+				continue
+			}
 			inst, err := runtime.LoadInstance(runtime.InstancePath(
 				r.Opts.ConfigDir, runtime.InstanceID(r.Opts.User, toolID, jobID)))
 			if err != nil {

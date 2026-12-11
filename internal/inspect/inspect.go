@@ -224,10 +224,12 @@ func (r *Reader) Manifest(id string) (*tool.Tool, error) {
 
 // VisibleManifest looks up one tool this user may see.
 //
-// It is the choke point for "may this user know that this tool exists": the
-// two ways it can fail — unknown, or known-but-not-granted — return the same
-// class on purpose, because telling a caller which tools exist but are not
-// theirs is itself a disclosure.
+// It is the choke point for "may this user know that this tool exists": an
+// unknown id and a known-but-not-granted id produce the *same* answer, body
+// included. Two different texts (even with the same status code) would let a
+// caller enumerate tools it may not see one id at a time. A tool the
+// administrator marked `requestable` is advertised through RequestableTools
+// instead — that is the supported way to learn about a tool you may ask for.
 func (r *Reader) VisibleManifest(username, id string) (*tool.Tool, error) {
 	if r.ToolsDir == "" {
 		return nil, fmt.Errorf("%w: no tool directory is configured", ErrUnavailable)
@@ -241,10 +243,7 @@ func (r *Reader) VisibleManifest(username, id string) (*tool.Tool, error) {
 			return t, nil
 		}
 	}
-	if t, err := tool.Find(r.ToolsDir, id); err == nil && t != nil {
-		return nil, fmt.Errorf("%w: tool %s is not authorized for you", ErrNotFound, id)
-	}
-	return nil, fmt.Errorf("%w: unknown tool %s", ErrNotFound, id)
+	return nil, fmt.Errorf("%w: unknown tool %s (see /tools for the tools you may use)", ErrNotFound, id)
 }
 
 // VisibleManifests lists the tools this user may see, ordered by id.

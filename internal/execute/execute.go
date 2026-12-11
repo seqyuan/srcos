@@ -314,6 +314,12 @@ func (c *Controller) replay(user, toolID, jobID, dir string) *SubmitResult {
 //
 // A `pending` record is also what tells the task queue this submission is work
 // to start, as opposed to history (see Queue.nextJob).
+//
+// It must not overwrite a record the runner already advanced: Submit wakes the
+// queue, and the queue can start (and write `running`) before this function
+// runs. The update therefore goes through UpdateInstance's lock and leaves a
+// non-pending record untouched; that is a race the caller does not need to see
+// as an error, because the submission itself succeeded.
 func (c *Controller) writePending(user string, t *tool.Tool, loaded *job.Loaded, instanceID string) {
 	paths := runtime.PathsFor(c.opts.ConfigDir, user, t.ID, loaded.ID)
 	now := time.Now().UTC()
@@ -333,7 +339,15 @@ func (c *Controller) writePending(user string, t *tool.Tool, loaded *job.Loaded,
 		StartedAt: now,
 	}
 	path := runtime.InstancePath(c.opts.ConfigDir, instanceID)
-	if err := runtime.SaveInstance(path, inst); err != nil {
+	_, _, err := runtime.UpdateInstance(path, func(cur *runtime.Instance) error {
+		if cur.State != "" && cur.State != runtime.StatePending {
+			// The runner (or a settle) already owns this record. Keep it.
+			return runtime.ErrInstanceChanged
+		}
+		*cur = *inst
+		return nil
+	})
+	if err != nil {
 		log.Printf("[srcos] submit %s: could not write the pending record: %v", instanceID, err)
 	}
 }

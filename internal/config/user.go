@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -13,6 +14,8 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 	"gopkg.in/yaml.v3"
+
+	"github.com/seqyuan/srcos/internal/safefs"
 )
 
 // ServiceConfig represents a single backend service.
@@ -167,10 +170,14 @@ func EnsureUserConfig(path string) error {
 	}
 
 	// Create with 0600: the config dir is owned by the gateway operator.
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	// Exclusive + atomic so a concurrent `srcos user add` cannot be clobbered
+	// with the default template; finding the file already there is success.
+	if err := safefs.WriteFileAtomicExclusive(path, data, 0600); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil
+		}
 		return err
 	}
-	os.Chmod(path, 0600)
 	fmt.Printf("[srcos] created user config: %s\n", path)
 	return nil
 }
@@ -267,12 +274,9 @@ func saveRawConfig(path string, raw map[string]interface{}) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		return err
-	}
-	// Ensure 0600 regardless of umask
-	os.Chmod(path, 0600)
-	return nil
+	// Atomic + 0600: the user file holds a password hash and a TOTP secret,
+	// and a concurrent reader must never see a truncated config.
+	return safefs.WriteFileAtomicSynced(path, data, 0600)
 }
 
 // UpdatePasswordHash updates only the password hash in a user config.

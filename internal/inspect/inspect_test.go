@@ -166,6 +166,19 @@ func TestVisibilityFollowsGrants(t *testing.T) {
 	if _, err := f.Tool("alice", "wen"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("no tool should be reachable by a typo nearby: %v", err)
 	}
+	// The two answers must be identical, body included: otherwise the text
+	// itself tells a caller that "web" exists (it is just not theirs), which is
+	// a one-id-at-a-time enumeration oracle.
+	_, ungrantedErr := f.Tool("alice", "web")
+	_, unknownErr := f.Tool("alice", "nope")
+	// Compare with the id masked out: only the id may differ between the two.
+	mask := func(err error, id string) string { return strings.ReplaceAll(err.Error(), id, "<id>") }
+	if mask(ungrantedErr, "web") != mask(unknownErr, "nope") {
+		t.Fatalf("ungranted and unknown must read the same:\n  %q\n  %q", ungrantedErr, unknownErr)
+	}
+	if strings.Contains(ungrantedErr.Error(), "not authorized") {
+		t.Fatalf("an ungranted tool must not be advertised as existing: %v", ungrantedErr)
+	}
 
 	// A manifest lookup without the grant check is what instance-scoped reads
 	// use: the tool exists even when it is no longer granted.

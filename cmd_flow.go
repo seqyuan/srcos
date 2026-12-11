@@ -412,9 +412,6 @@ func runFlowCancel(args []string) {
 	// 2. The jobs already in flight (read from disk by StopRun: the scheduler
 	// may be another process).
 	stopped, serr := ex.StopRun(context.Background(), f, runID)
-	if serr != nil {
-		fmt.Fprintf(os.Stderr, "warning: %v\n", serr)
-	}
 	// 3. The record, if nothing else will mark it.
 	if record.State == flow.RunRunning {
 		record.State = flow.RunCancelled
@@ -423,7 +420,14 @@ func runFlowCancel(args []string) {
 			fatalf("%v", err)
 		}
 	}
+	// The cancel flag is written and the run is marked: say so first, then
+	// report the jobs that could not be stopped. A cancel request that leaves
+	// computation running must not look like success to an ops script — but the
+	// operator still needs the sentence above to know the request landed.
 	fmt.Printf("cancelled %s (%d job(s) stopped); no new jobs will be submitted\n", runID, stopped)
+	if serr != nil {
+		fatalf("cancel was requested, but some jobs could not be stopped: %v", serr)
+	}
 }
 
 // renderParams prints a unit's params on one line, stably ordered.

@@ -81,8 +81,16 @@ func (r *UserRegistry) Reload() {
 }
 
 // EnsureFresh reloads if enough time has passed.
+//
+// lastScan is written by Reload (from ScanLoop) and read here on the request
+// path, so the read must take the lock: the race detector flags a bare field
+// read even though a stale value would be harmless.
 func (r *UserRegistry) EnsureFresh() {
-	if time.Since(r.lastScan) > r.scanEvery {
+	r.mu.RLock()
+	last := r.lastScan
+	interval := r.scanEvery
+	r.mu.RUnlock()
+	if time.Since(last) > interval {
 		r.Reload()
 	}
 }

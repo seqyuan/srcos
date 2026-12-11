@@ -3,7 +3,6 @@ package inspect
 import (
 	"context"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 
@@ -96,11 +95,11 @@ func (r *Reader) AdminLogs(id string, tail int) (string, error) {
 	if tail > MaxLogTail {
 		tail = MaxLogTail
 	}
-	data, err := os.ReadFile(inst.LogPath)
+	out, err := TailLog(inst.LogPath, tail)
 	if err != nil {
 		return "", fmt.Errorf("%w: no log for %s", ErrNotFound, id)
 	}
-	return TailLines(string(data), tail), nil
+	return out, nil
 }
 
 // ToolSharingPolicy is the part of the authorization policy this view needs.

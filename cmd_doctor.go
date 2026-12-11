@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/seqyuan/srcos/internal/config"
@@ -40,6 +41,52 @@ func doctorReport(configDir, toolsDir, flowsDir string) []doctorCheck {
 		add("config", "fail", "%v", err)
 	} else {
 		add("config", "ok", "%s", configDir)
+	}
+
+	// state.yaml is read at every start and holds the session secret. A file
+	// that cannot be parsed (or is world-readable) is a deployment error, but a
+	// missing one is normal: the first start generates a secret.
+	statePath := config.StatePath(configDir)
+	if fi, err := os.Stat(statePath); err != nil {
+		if os.IsNotExist(err) {
+			add("state", "warn", "%s does not exist (a session secret will be generated on first start)", statePath)
+		} else {
+			add("state", "fail", "stat %s: %v", statePath, err)
+		}
+	} else if _, err := config.ParseStateFile(statePath); err != nil {
+		add("state", "fail", "%v", err)
+	} else if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		add("state", "fail", "%s is mode %04o, want 0600 (it holds the session secret)", statePath, fi.Mode().Perm())
+	} else {
+		add("state", "ok", "%s", statePath)
+	}
+
+	// Every user config must parse: the registry skips an unreadable file, so
+	// without this check a broken account looks like "no such user" at login.
+	usersDir := config.UsersDir(configDir)
+	if entries, err := os.ReadDir(usersDir); err != nil {
+		if os.IsNotExist(err) {
+			add("users", "warn", "%s does not exist (no users configured)", usersDir)
+		} else {
+			add("users", "fail", "%v", err)
+		}
+	} else {
+		var problems []string
+		checked := 0
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
+				continue
+			}
+			checked++
+			if _, err := config.LoadUserConfig(filepath.Join(usersDir, e.Name())); err != nil {
+				problems = append(problems, err.Error())
+			}
+		}
+		if len(problems) > 0 {
+			add("users", "fail", "%s", strings.Join(problems, "; "))
+		} else {
+			add("users", "ok", "%d user config(s) parsed", checked)
+		}
 	}
 
 	dataDir := config.DataDir(configDir)

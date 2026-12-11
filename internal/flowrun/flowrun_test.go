@@ -835,3 +835,212 @@ func TestResumeBlockedRefusesALiveOwnerAndACancelledRun(t *testing.T) {
 		t.Fatalf("cancelled run reason = %q", reason)
 	}
 }
+
+// `flow resume` must actually retry a failed node and the nodes that were
+// skipped only because it failed. Before this, a failed node stayed `failed` in
+// the record and the scheduler's guard skipped it forever.
+func TestResumeRetriesTheFailedNodeAndItsSkippedDownstream(t *testing.T) {
+	f := newFixture(t)
+	// A third node that is skipped when qc fails, so the resume has to reset
+	// more than the node with the error.
+	f.flow.Nodes = append(f.flow.Nodes, flow.Node{ID: "report", Tool: "qc@1.0.0", DependsOn: []string{"qc"}})
+	f.flow.Bindings = append(f.flow.Bindings, flow.Binding{From: "count.outputs.outs", To: "report.inputs.input_dir"})
+	f.flow.Expose = append(f.flow.Expose, flow.Expose{Node: "report", Input: "outdir", From: "output.clean"})
+
+	// First run: qc fails, so the downstream node is skipped.
+	if err := os.WriteFile(filepath.Join(f.runner.Opts.ToolsDir, "qc", "work.sh"),
+		[]byte("#!/bin/sh\nexit 9\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	first := f.runOnce(t, "run-1")
+	if first.Node("qc").State != flow.NodeFailed {
+		t.Fatalf("qc state = %s", first.Node("qc").State)
+	}
+	if first.Node("report").State != flow.NodeSkipped {
+		t.Fatalf("report state = %s, want skipped", first.Node("report").State)
+	}
+	countJobs := len(first.Node("count").JobIDs)
+
+	// Fix the tool, then resume the saved record.
+	if err := os.WriteFile(filepath.Join(f.runner.Opts.ToolsDir, "qc", "work.sh"), []byte(qcSh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	units, _, err := f.runner.Plan(f.flow, f.samples, nil, "run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := LoadRunRecord(config.DataDir(f.configDir), f.user, "run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runner.Run(context.Background(), f.flow, units, resumed, f.samples,
+		flow.RunDir(config.DataDir(f.configDir), f.user, "run-1")); err != nil {
+		t.Fatal(err)
+	}
+
+	if resumed.Node("qc").State != flow.NodeSucceeded {
+		t.Fatalf("qc after resume = %s (%s)", resumed.Node("qc").State, resumed.Node("qc").Error)
+	}
+	if resumed.Node("report").State != flow.NodeSucceeded {
+		t.Fatalf("report after resume = %s (%s)", resumed.Node("report").State, resumed.Node("report").Error)
+	}
+	if len(resumed.Node("qc").JobIDs) <= 1 {
+		t.Fatalf("the failed node was not resubmitted: %v", resumed.Node("qc").JobIDs)
+	}
+	if resumed.Node("count").State != flow.NodeSucceeded {
+		t.Fatalf("the succeeded upstream must not be reset: %s", resumed.Node("count").State)
+	}
+	if len(resumed.Node("count").JobIDs) != countJobs {
+		t.Fatalf("a resume must not resubmit the succeeded upstream: %v", resumed.Node("count").JobIDs)
+	}
+	if resumed.State != flow.RunSucceeded {
+		t.Fatalf("run state = %s", resumed.State)
+	}
+}
+
+// The retry budget is persisted per unit. A resume after an interruption must
+// not hand a unit that already spent its budget a fresh one.
+func TestResumeKeepsThePerUnitRetryBudget(t *testing.T) {
+	f := newFixture(t)
+	f.samples, _ = flow.ParseSamples("sample_id\nS001\n")
+	f.runner.Opts.RetryBackoff = func(int) time.Duration { return time.Millisecond }
+	f.flow.Nodes[1].Retry = &flow.Retry{Max: 1}
+
+	// qc fails every time; retry.max: 1 means two attempts in the first run.
+	if err := os.WriteFile(filepath.Join(f.runner.Opts.ToolsDir, "qc", "work.sh"),
+		[]byte("#!/bin/sh\nexit 9\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	first := f.runOnce(t, "run-1")
+	qc := first.Node("qc")
+	if qc.State != flow.NodeFailed {
+		t.Fatalf("qc state = %s", qc.State)
+	}
+	if got := len(qc.JobIDs); got != 2 {
+		t.Fatalf("first run submitted %d qc jobs, want 1 attempt + 1 retry", got)
+	}
+	if got := qc.UnitAttempts("s01-s001"); got != 2 {
+		t.Fatalf("unit attempts = %d, want 2", got)
+	}
+
+	units, _, err := f.runner.Plan(f.flow, f.samples, nil, "run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := LoadRunRecord(config.DataDir(f.configDir), f.user, "run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	f.runner.Opts.Log = func(format string, a ...any) { logs = append(logs, fmt.Sprintf(format, a...)) }
+	if err := f.runner.Run(context.Background(), f.flow, units, resumed, f.samples,
+		flow.RunDir(config.DataDir(f.configDir), f.user, "run-1")); err != nil {
+		t.Fatal(err)
+	}
+
+	qc = resumed.Node("qc")
+	if qc.State != flow.NodeFailed {
+		t.Fatalf("qc after resume = %s", qc.State)
+	}
+	// One more execution (the failed node is retried) but no retry: the budget
+	// was already spent before the interruption.
+	if got := len(qc.JobIDs); got != 3 {
+		t.Fatalf("resume submitted %d qc jobs, want exactly one more (%v)", got, qc.JobIDs)
+	}
+	if strings.Contains(strings.Join(logs, "\n"), "retry") {
+		t.Fatalf("resume granted a fresh retry budget:\n%s", strings.Join(logs, "\n"))
+	}
+}
+
+// The reset is scoped to the failed subgraph: a succeeded node keeps its state,
+// a `when: always` node that ran keeps its result, and only failed/skipped nodes
+// go back to pending.
+func TestResetFailedForResumeOnlyResetsTheFailedSubgraph(t *testing.T) {
+	f := newFixture(t)
+	f.flow.Nodes = append(f.flow.Nodes,
+		flow.Node{ID: "report", Tool: "qc@1.0.0", DependsOn: []string{"qc"}, When: flow.WhenAlways},
+		flow.Node{ID: "strict", Tool: "qc@1.0.0", DependsOn: []string{"qc"}},
+	)
+	now := time.Now().UTC()
+	record := &flow.Run{Nodes: []flow.NodeState{
+		{ID: "count", State: flow.NodeSucceeded},
+		{ID: "qc", State: flow.NodeFailed, Error: "boom", EndedAt: now},
+		{ID: "report", State: flow.NodeSucceeded},
+		{ID: "strict", State: flow.NodeSkipped, Error: "an upstream node did not succeed", EndedAt: now},
+	}}
+	f.runner.resetFailedForResume(f.flow, record)
+
+	if got := record.Node("count").State; got != flow.NodeSucceeded {
+		t.Fatalf("count = %s, want succeeded", got)
+	}
+	if got := record.Node("report").State; got != flow.NodeSucceeded {
+		t.Fatalf("report = %s, want succeeded", got)
+	}
+	for _, id := range []string{"qc", "strict"} {
+		ns := record.Node(id)
+		if ns.State != flow.NodePending {
+			t.Fatalf("%s = %s, want pending", id, ns.State)
+		}
+		if ns.Error != "" || !ns.EndedAt.IsZero() {
+			t.Fatalf("%s kept stale failure fields: error=%q ended=%v", id, ns.Error, ns.EndedAt)
+		}
+	}
+}
+
+// A first run has no failed nodes, so the resume reset must be a no-op.
+func TestResetFailedForResumeDoesNothingOnAFirstRun(t *testing.T) {
+	f := newFixture(t)
+	record := &flow.Run{}
+	f.runner.resetFailedForResume(f.flow, record)
+	if len(record.Nodes) != 0 {
+		t.Fatalf("a first run must not be mutated: %+v", record.Nodes)
+	}
+}
+
+// A run record lives under /flow, which is mounted read-write into every
+// sandbox, so a tool can edit its own record. stop/cancel derives an instance
+// path from each recorded job id; an id with a separator or ".." would walk out
+// of data/instances and let one user stop another user's instance. The runner
+// must treat recorded ids as untrusted input.
+func TestStopRunIgnoresUnsafeJobIDsFromARecord(t *testing.T) {
+	f := newFixture(t)
+	// A live instance owned by another user: the traversal target.
+	targetID := runtime.InstanceID("bob", "count", "")
+	targetPath := runtime.InstancePath(f.configDir, targetID)
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := &runtime.Instance{
+		ID: targetID, User: "bob", Tool: "count", Kind: "service",
+		State: runtime.StateRunning, Backend: "local", WorkDir: t.TempDir(),
+	}
+	if err := runtime.SaveInstance(targetPath, target); err != nil {
+		t.Fatal(err)
+	}
+
+	dataDir := config.DataDir(f.configDir)
+	record := &flow.Run{
+		FlowID: f.flow.ID, ID: "run-1", User: "alice",
+		Nodes: []flow.NodeState{{
+			ID: "count", State: flow.NodeRunning,
+			// From <config>/data/instances/alice-count-<id>.yaml this lands on
+			// <config>/data/instances/<targetID>.yaml.
+			JobIDs: []string{"../../../data/instances/" + targetID},
+		}},
+	}
+	if err := flow.SaveRun(dataDir, flow.RecordPath(dataDir, "alice", "run-1"), record); err != nil {
+		t.Fatal(err)
+	}
+
+	// The invalid id is reported, not acted on.
+	if _, err := f.runner.StopRun(context.Background(), f.flow, "run-1"); err == nil {
+		t.Fatal("StopRun must report the refused id")
+	}
+	got, err := runtime.LoadInstance(targetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != runtime.StateRunning {
+		t.Fatalf("a tampered job id stopped another user's instance: %s", got.State)
+	}
+}

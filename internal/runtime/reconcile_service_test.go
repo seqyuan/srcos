@@ -11,6 +11,7 @@ import (
 
 	"github.com/seqyuan/srcos/internal/portpool"
 	"github.com/seqyuan/srcos/internal/route"
+	"github.com/seqyuan/srcos/internal/tool"
 )
 
 // newDeadServiceFixture writes a running service record and publishes its route,
@@ -380,5 +381,154 @@ func TestReconcileServicesLeavesAServiceWithALiveTunnelAlone(t *testing.T) {
 	}
 	if rec := loadTestInstance(t, configDir, "alice-web-svc"); rec.State != StateRunning {
 		t.Fatalf("a reattached service must keep running: %+v", rec)
+	}
+}
+
+// The tick's decision is about one *generation* of a record. If another process
+// stopped or restarted the service while the tick was asking the backend, the
+// tick's stale copy must not be written back: a resurrection would point the
+// route at the old port and lose the new pid/endpoint, and releasing the old
+// port would let the next tick hand it to a second instance.
+func TestReconcileServicesDoesNotOverwriteANewerGeneration(t *testing.T) {
+	configDir := t.TempDir()
+	routes, ports := newDeadServiceFixture(t, configDir, "local")
+	inst := loadTestInstance(t, configDir, "alice-web-svc")
+	if err := ports.Reserve(20123, inst.ID); err != nil {
+		t.Fatalf("reserve the live port: %v", err)
+	}
+
+	backend := &stubBackend{gone: true}
+	backend.onGone = func() {
+		// A concurrent restart: new generation (StartedAt), new port, new pid.
+		cur := loadTestInstance(t, configDir, inst.ID)
+		cur.StartedAt = inst.StartedAt.Add(time.Minute)
+		cur.Endpoint = "127.0.0.1:20222"
+		cur.PID = 4321
+		cur.State = StateRunning
+		if err := SaveInstance(InstancePath(configDir, cur.ID), cur); err != nil {
+			t.Errorf("concurrent write: %v", err)
+		}
+	}
+	runner := NewRunner(Options{
+		ConfigDir: configDir,
+		Routes:    routes,
+		Backends:  map[string]Backend{"local": backend},
+	})
+	runner.SetPorts(ports)
+
+	orphaned, err := runner.ReconcileServices(context.Background(), snapshotFor(t, runner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orphaned) != 0 {
+		t.Fatalf("a record replaced under the tick must not be orphaned: %v", orphaned)
+	}
+	rec := loadTestInstance(t, configDir, inst.ID)
+	if rec.State != StateRunning || rec.PID != 4321 || rec.Endpoint != "127.0.0.1:20222" {
+		t.Fatalf("the newer generation was overwritten: %+v", rec)
+	}
+	if !rec.StartedAt.Equal(inst.StartedAt.Add(time.Minute)) {
+		t.Fatalf("started_at rolled back: %v", rec.StartedAt)
+	}
+	if _, held := ports.Owner(20123); !held {
+		t.Fatal("a port released for a record that is still running would be handed out twice")
+	}
+	if _, _, ok := routes.GetByPath("/proxy/alice/web"); !ok {
+		t.Fatal("the route of the newer generation must stay published")
+	}
+}
+
+// A stopped record is already decided. The tick must not rewrite it (which
+// would replace the real explanation with its own).
+func TestReconcileServicesDoesNotResurrectAStoppedRecord(t *testing.T) {
+	configDir := t.TempDir()
+	routes, ports := newDeadServiceFixture(t, configDir, "local")
+	inst := loadTestInstance(t, configDir, "alice-web-svc")
+
+	backend := &stubBackend{gone: true}
+	backend.onGone = func() {
+		cur := loadTestInstance(t, configDir, inst.ID)
+		cur.State = StateStopped
+		cur.EndedAt = time.Now().UTC()
+		cur.Error = "stopped by the operator"
+		if err := SaveInstance(InstancePath(configDir, cur.ID), cur); err != nil {
+			t.Errorf("concurrent write: %v", err)
+		}
+	}
+	runner := NewRunner(Options{
+		ConfigDir: configDir,
+		Routes:    routes,
+		Backends:  map[string]Backend{"local": backend},
+	})
+	runner.SetPorts(ports)
+
+	orphaned, err := runner.ReconcileServices(context.Background(), snapshotFor(t, runner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orphaned) != 0 {
+		t.Fatalf("an already-settled service must not be orphaned again: %v", orphaned)
+	}
+	rec := loadTestInstance(t, configDir, inst.ID)
+	if rec.State != StateStopped || rec.Error != "stopped by the operator" {
+		t.Fatalf("the operator's decision was overwritten: %+v", rec)
+	}
+}
+
+// renewBackend embeds the plain stub and answers the lease-renewal question.
+type renewBackend struct {
+	*stubBackend
+	until   time.Time
+	onRenew func()
+}
+
+func (b *renewBackend) UnitRenew(ctx context.Context, inst *Instance, t *tool.Tool) (bool, error) {
+	if b.onRenew != nil {
+		b.onRenew()
+	}
+	inst.LeaseExpiresAt = b.until
+	return true, nil
+}
+
+// A renewal learns one thing (the scheduler's new ceiling). Writing the whole
+// record back would undo a lifecycle decision made during the qalter round-trip.
+func TestRenewServicesOnlyTouchesTheLease(t *testing.T) {
+	configDir := t.TempDir()
+	toolsDir := filepath.Join(t.TempDir(), "tools")
+	writeDemoServiceTool(t, toolsDir)
+
+	inst := saveTestInstance(t, configDir, "alice-demo-svc", "service", StateRunning)
+	inst.LeaseExpiresAt = time.Now().Add(2 * time.Minute)
+	if err := SaveInstance(InstancePath(configDir, inst.ID), inst); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	rb := &renewBackend{stubBackend: &stubBackend{alive: true}, until: until}
+	rb.onRenew = func() {
+		cur := loadTestInstance(t, configDir, inst.ID)
+		cur.State = StateStopping
+		if err := SaveInstance(InstancePath(configDir, cur.ID), cur); err != nil {
+			t.Errorf("concurrent write: %v", err)
+		}
+	}
+	runner := NewRunner(Options{
+		ConfigDir: configDir,
+		ToolsDir:  toolsDir,
+		Backends:  map[string]Backend{"local": rb},
+	})
+
+	renewed, err := runner.RenewServices(context.Background(), snapshotFor(t, runner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(renewed) != 1 || renewed[0] != inst.ID {
+		t.Fatalf("renewed = %v", renewed)
+	}
+	rec := loadTestInstance(t, configDir, inst.ID)
+	if !rec.LeaseExpiresAt.Equal(until) {
+		t.Fatalf("lease = %v, want %v", rec.LeaseExpiresAt, until)
+	}
+	if rec.State != StateStopping {
+		t.Fatalf("state = %s; a renewal must not roll back a lifecycle decision", rec.State)
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/seqyuan/srcos/internal/config"
-	"github.com/seqyuan/srcos/internal/runtime"
 	"github.com/seqyuan/srcos/internal/sandbox"
 	"github.com/seqyuan/srcos/internal/tool"
 )
@@ -142,10 +141,13 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "srcos_build_info{version=%q} 1\n", s.mcpVersion)
 
 	counts := map[string]int{}
-	if insts, err := runtime.ListInstances(config.DirOf(s.registry)); err == nil {
-		for _, inst := range insts {
-			counts[string(inst.State)]++
-		}
+	// The scan tick publishes the records for exactly this reason: listing them
+	// here would put a full directory scan behind an unauthenticated endpoint
+	// (see snapshot.go). A cold cache does at most one bounded refresh, and a
+	// failed scan is reported instead of silently counting zero instances.
+	insts, _, listErr := s.instances.get(instanceSnapshotTTL)
+	for _, inst := range insts {
+		counts[string(inst.State)]++
 	}
 	states := make([]string, 0, len(counts))
 	for state := range counts {
@@ -155,6 +157,15 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "# HELP srcos_instances Instance records by state.\n# TYPE srcos_instances gauge\n")
 	for _, state := range states {
 		fmt.Fprintf(&b, "srcos_instances{state=%q} %d\n", state, counts[state])
+	}
+	// 1 when the most recent scan failed: the counts above are then either
+	// missing or stale, and a monitor must be able to tell that apart from a
+	// quiet deployment.
+	fmt.Fprintf(&b, "# HELP srcos_instances_error The most recent instance-record scan failed.\n# TYPE srcos_instances_error gauge\n")
+	if listErr != nil {
+		fmt.Fprintf(&b, "srcos_instances_error 1\n")
+	} else {
+		fmt.Fprintf(&b, "srcos_instances_error 0\n")
 	}
 	inflight := 0
 	if s.taskQueue != nil {

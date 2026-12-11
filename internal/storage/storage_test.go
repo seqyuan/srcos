@@ -421,3 +421,87 @@ func TestStorageRejectsTheHostRootAndSandboxRoot(t *testing.T) {
 		}
 	}
 }
+
+// A symlink inside a storage can point anywhere. Listing must follow it through
+// the jail, not with a bare stat: reporting that /etc exists (or that a dangling
+// target does not) is cross-boundary metadata, and the presence/absence of an
+// entry is itself an oracle.
+func TestListingHidesEscapingSymlinks(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "inside"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("inside", filepath.Join(root, "link-in")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc", filepath.Join(root, "link-out")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/nonexistent-srcos-test", filepath.Join(root, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	p := mustNew(t, Storage{ID: "data", Kind: KindPosix, HostRoot: root, SandboxPath: "/data"})
+
+	got, err := p.Listing(context.Background(), "data", "/data", SelectAny, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]bool{}
+	for _, e := range got.Entries {
+		byName[e.Name] = e.IsDir
+	}
+	if _, ok := byName["link-out"]; ok {
+		t.Fatal("a symlink leaving the storage must not be listed")
+	}
+	if _, ok := byName["dangling"]; ok {
+		t.Fatal("a dangling symlink must not be listed")
+	}
+	isDir, ok := byName["link-in"]
+	if !ok {
+		t.Fatalf("an in-storage symlink must still be listed: %+v", got.Entries)
+	}
+	if !isDir {
+		t.Fatal("an in-storage symlink to a directory must report IsDir")
+	}
+	if _, ok := byName["inside"]; !ok {
+		t.Fatalf("the real directory must be listed: %+v", got.Entries)
+	}
+}
+
+func TestListingKeepsInsideSymlinkKind(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "target.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("target.txt", filepath.Join(root, "link-file")); err != nil {
+		t.Fatal(err)
+	}
+	p := mustNew(t, Storage{ID: "data", Kind: KindPosix, HostRoot: root, SandboxPath: "/data"})
+
+	got, err := p.Listing(context.Background(), "data", "/data", SelectAny, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range got.Entries {
+		if e.Name == "link-file" {
+			found = true
+			if e.IsDir {
+				t.Fatal("a symlink to a file must not report IsDir")
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("an in-storage symlink must be listed: %+v", got.Entries)
+	}
+	// SelectDirectory must not offer it as a directory.
+	dirs, err := p.Listing(context.Background(), "data", "/data", SelectDirectory, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range dirs.Entries {
+		if e.Name == "link-file" {
+			t.Fatalf("a file symlink was offered as a directory: %+v", dirs.Entries)
+		}
+	}
+}

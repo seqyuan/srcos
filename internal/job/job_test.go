@@ -526,3 +526,139 @@ func TestClaimPairUsesTheControlDirectory(t *testing.T) {
 		t.Fatalf("legacy path = %s", legacyPath)
 	}
 }
+
+// Every id SRCOS generates itself must pass the strict check, or the scan would
+// start ignoring normal submissions.
+func TestValidIDAcceptsGeneratedIDs(t *testing.T) {
+	for _, id := range []string{
+		NewID(t.TempDir(), "My Great Tool / run 1"),
+		NewID(t.TempDir(), ""),
+		IdempotentID("alice", "demo", "a key with spaces and 'quotes'"),
+		"k-0123456789abcdef01234567",
+		"job-1",
+		"a.b_c-d",
+	} {
+		if !ValidID(id) {
+			t.Fatalf("generated id %q must be valid", id)
+		}
+	}
+	for _, id := range []string{
+		"", "..", ".hidden", "Upper", "a/b", `a'b`, "a;b", "a b", "a\nb", "-lead", "a" + strings.Repeat("x", 200),
+	} {
+		if ValidID(id) {
+			t.Fatalf("id %q must be rejected", id)
+		}
+	}
+}
+
+// A tool can create any directory in its own workspace; the scan must not hand
+// an unsafe directory name to the runner (the name becomes a log path and a
+// systemd command line).
+func TestScanSkipsUnsafeJobDirectoryNames(t *testing.T) {
+	root := t.TempDir()
+	writeJobAt(t, root, "good", `{"schemaVersion":1,"name":"ok"}`)
+	unsafe := []string{
+		"a'b",
+		"a;b",
+		"a b",
+		"a\nb",
+		"..evil",
+		"Upper",
+	}
+	for _, name := range unsafe {
+		writeJobAt(t, root, name, `{"schemaVersion":1,"name":"bad"}`)
+	}
+
+	res, err := Scan(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Jobs) != 1 || res.Jobs[0].ID != "good" {
+		t.Fatalf("jobs = %+v, want only the safe directory", res.Jobs)
+	}
+	if len(res.Broken) != len(unsafe) {
+		t.Fatalf("broken = %v, want %d entries", res.Broken, len(unsafe))
+	}
+	for _, entry := range res.Broken {
+		if !strings.Contains(entry, "invalid job directory name") {
+			t.Fatalf("unexpected broken entry: %q", entry)
+		}
+	}
+
+	// A generated id still scans normally: this is the regression guard for
+	// "the fix accidentally filters real submissions".
+	jobsDir := t.TempDir()
+	id := NewID(jobsDir, "normal")
+	writeJobAt(t, jobsDir, id, `{"schemaVersion":1,"name":"normal"}`)
+	res, err = Scan(jobsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Jobs) != 1 || res.Jobs[0].ID != id {
+		t.Fatalf("generated id did not scan: %+v", res)
+	}
+}
+
+// A caller-chosen id (idempotency key) is untrusted input: it must be refused
+// before it becomes a directory name or a shell argument.
+func TestSubmitAsRejectsUnsafeID(t *testing.T) {
+	configDir := t.TempDir()
+	for _, id := range []string{"a'b", "a;b", "a b", "../escape", ".hidden", "Upper"} {
+		if _, _, err := SubmitAs(configDir, "alice", "demo", &Job{Name: "x"}, id); err == nil {
+			t.Fatalf("SubmitAs accepted unsafe id %q", id)
+		}
+		if _, err := os.Stat(filepath.Join(configDir, "..", "escape", "job.json")); err == nil {
+			t.Fatalf("unsafe id %q escaped the jobs directory", id)
+		}
+	}
+}
+
+// tool-spec §7.1 promises the display name is at most 200 characters. The name
+// is externally controlled (job.json lives in the tool-writable workspace and
+// ends up on every instance record), so the bound has to be real.
+func TestNameLengthIsBounded(t *testing.T) {
+	long := strings.Repeat("a", MaxNameLength)
+	tooLong := strings.Repeat("a", MaxNameLength+1)
+
+	dir := writeJob(t, "ok", `{"schemaVersion":1,"name":"`+long+`"}`)
+	if _, err := Load(dir); err != nil {
+		t.Fatalf("a %d-character name must be accepted: %v", MaxNameLength, err)
+	}
+	j, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Validate(j, demoTool()); err != nil {
+		t.Fatalf("Validate rejected a %d-character name: %v", MaxNameLength, err)
+	}
+
+	dir = writeJob(t, "bad", `{"schemaVersion":1,"name":"`+tooLong+`"}`)
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "limit is 200") {
+		t.Fatalf("Load must reject a 201-character name, got %v", err)
+	}
+
+	// The in-memory path (Validate without Load) must enforce it too.
+	if err := Validate(&Job{SchemaVersion: 1, Name: tooLong}, demoTool()); err == nil ||
+		!strings.Contains(err.Error(), "limit is 200") {
+		t.Fatalf("Validate must reject a 201-character name, got %v", err)
+	}
+}
+
+func TestNameLengthCountsCharactersNotBytes(t *testing.T) {
+	// 200 Chinese characters are 600 bytes: a byte-based limit would reject a
+	// name the contract explicitly allows.
+	name := strings.Repeat("研", MaxNameLength)
+	dir := writeJob(t, "zh", `{"schemaVersion":1,"name":"`+name+`"}`)
+	j, err := Load(dir)
+	if err != nil {
+		t.Fatalf("200 CJK characters must be accepted: %v", err)
+	}
+	if err := Validate(j, demoTool()); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+
+	dir = writeJob(t, "zh-bad", `{"schemaVersion":1,"name":"`+name+"研"+`"}`)
+	if _, err := Load(dir); err == nil {
+		t.Fatal("201 CJK characters must be rejected")
+	}
+}

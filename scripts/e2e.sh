@@ -930,5 +930,42 @@ grep -q 'OK   claims' "$TMP/doctor.log" || fail "doctor did not check the claim 
 grep -q 'OK   storages' "$TMP/doctor.log" || fail "doctor did not check storages"
 pass "doctor checks config/data/claims/tools/storages/environments/flows"
 
+# ── 24. svc reconcile 的部分失败必须非零退出 ──────────────────
+step 24 "svc reconcile 的部分失败必须非零退出"
+# A record whose tool package does not exist is configuration drift: reconcile
+# cannot adopt or settle it, so an ops script must see a non-zero exit instead
+# of a warning.
+cat > "$DATA/instances/alice-ghost-svc.yaml" <<'YAML'
+id: alice-ghost-svc
+user: alice
+tool: ghost
+kind: service
+state: running
+backend: local
+sandbox: none
+endpoint: 127.0.0.1:20999
+route_path: /proxy/alice/ghost
+log_path: /tmp/ghost.log
+work_dir: /tmp
+started_at: 2026-01-01T00:00:00Z
+YAML
+if "$BIN" svc reconcile -d "$CFG" --tools-dir "$TOOLS" --user "$USER_NAME" \
+  >"$TMP/reconcile.out" 2>"$TMP/reconcile.err"; then
+  fail "svc reconcile 带着一个缺工具包的实例仍退出 0"
+fi
+grep -q ghost "$TMP/reconcile.err" || fail "stderr 必须点名 ghost（实际：$(cat "$TMP/reconcile.err")"
+rm -f "$DATA/instances/alice-ghost-svc.yaml"
+pass "reconcile 先打印结果，再报错并退出非零"
+
+# ── 25. job list 的 --user/--tool 真的过滤 ─────────────────────
+step 25 "job list --user/--tool 真的过滤"
+"$BIN" job list -d "$CFG" --user "$USER_NAME" --tool "$TOOL" | grep -q "$INSTANCE" \
+  || fail "--user/--tool 把目标实例过滤掉了"
+"$BIN" job list -d "$CFG" --user nobody-here | grep -q 'no instances match' \
+  || fail "--user 没有生效（不存在的用户仍列出了实例）"
+"$BIN" job list -d "$CFG" --tool ghost-tool | grep -q 'no instances match' \
+  || fail "--tool 没有生效"
+pass "job list 按 user/tool 过滤，空结果给出明确提示"
+
 echo
-printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor\n'
+printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor → svc reconcile 退出码 → job list 过滤\n'

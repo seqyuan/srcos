@@ -162,6 +162,15 @@ type Unit struct {
 	// Params are ready for validation and for job.json: every value has been
 	// through the tool's own type check in Plan.
 	Params map[string]any
+	// ParamSources records where each param came from, for the callers that may
+	// not treat every value the same way. The write path has to re-check the
+	// storage binding of paths the user or the sample table chose
+	// (runtime.ValidatePathParams), while the paths the *platform* generated —
+	// an upstream node's `/flow/...` output, or this node's own output mapping —
+	// are the platform's to get right and would never be inside a storage.
+	// A param with no entry here was not filled by the plan (the tool's own
+	// default applies).
+	ParamSources map[string]ParamSource
 	// Outputs are the declared output paths for this unit, in the view this
 	// node's tool will see them (sandbox paths, or host paths when the tool
 	// runs without a sandbox).
@@ -169,6 +178,27 @@ type Unit struct {
 	// Tags identify the unit in the job list: filtering by run or sample is how
 	// an operator makes sense of 200 generated jobs.
 	Tags map[string]string
+}
+
+// ParamSource says where one resolved parameter came from.
+type ParamSource string
+
+const (
+	// ParamFromBinding is an upstream node's output path (platform-generated).
+	ParamFromBinding ParamSource = "binding"
+	// ParamFromSample is a sample-table column (user data; must be validated).
+	ParamFromSample ParamSource = "sample"
+	// ParamFromUser is a value the user passed for an exposed input (must be
+	// validated).
+	ParamFromUser ParamSource = "user"
+	// ParamFromOutput is this node's own output mapping (platform-generated).
+	ParamFromOutput ParamSource = "output"
+)
+
+// NeedsPathValidation reports whether a value from this source must go through
+// the same storage/type check as a direct submission.
+func (p ParamSource) NeedsPathValidation() bool {
+	return p == ParamFromSample || p == ParamFromUser
 }
 
 // PlanInput is everything the planner needs.
@@ -245,6 +275,7 @@ func Plan(in PlanInput) ([]Unit, error) {
 		for _, row := range in.Samples.Rows {
 			segment := SampleSegment(row.Index, row.ID)
 			params := map[string]any{}
+			sources := map[string]ParamSource{}
 			var missing []string
 
 			for _, input := range manifest.Interface.Inputs {
@@ -254,6 +285,7 @@ func Plan(in PlanInput) ([]Unit, error) {
 				if b, ok := boundTo[key]; ok {
 					upstream, _, outName, _ := parseAddr(b.From)
 					params[input.Name] = form(SandboxOutput(in.RunID, upstream, segment, outName))
+					sources[input.Name] = ParamFromBinding
 					continue
 				}
 				// 2. an exposure: the table, the user, or this node's own output
@@ -270,6 +302,7 @@ func Plan(in PlanInput) ([]Unit, error) {
 							return nil, fmt.Errorf("%s: %v", key, err)
 						}
 						params[input.Name] = coerced
+						sources[input.Name] = ParamFromSample
 					case e.From == FromUser:
 						value, ok := userParamFor(node.ID, input.Name)
 						if !ok {
@@ -283,12 +316,14 @@ func Plan(in PlanInput) ([]Unit, error) {
 							return nil, fmt.Errorf("%s: %v", key, err)
 						}
 						params[input.Name] = coerced
+						sources[input.Name] = ParamFromUser
 					case e.OutputName() != "":
 						outName := e.OutputName()
 						if _, ok := findOutput(manifest, outName); !ok {
 							return nil, fmt.Errorf("expose %s: node %q has no output %q", key, node.ID, outName)
 						}
 						params[input.Name] = form(SandboxOutput(in.RunID, node.ID, segment, outName))
+						sources[input.Name] = ParamFromOutput
 					default:
 						return nil, fmt.Errorf("expose %s: unknown source %q", key, e.From)
 					}
@@ -309,7 +344,7 @@ func Plan(in PlanInput) ([]Unit, error) {
 
 			units = append(units, Unit{
 				Node: node.ID, ToolID: manifest.ID, Tool: manifest, Sample: row, Segment: segment,
-				Params: params, Outputs: outputs,
+				Params: params, ParamSources: sources, Outputs: outputs,
 				Tags: map[string]string{
 					"flow":   in.Flow.ID,
 					"run":    in.RunID,

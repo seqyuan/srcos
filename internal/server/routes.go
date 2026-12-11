@@ -116,11 +116,15 @@ func (s *Server) sweepInstanceCredentials() {
 // listInstances is the record snapshot the scan tick shares with every
 // lifecycle consumer.
 //
+// The tick's result is also published to the snapshot /-/metrics reads: a tick
+// wants a fresh listing, and doing it here means one scan serves both the
+// lifecycle work and any number of concurrent scrapes.
+//
 // A read failure is logged and yields ok=false: the tick is best-effort, and
 // one failed listing must not read as "nothing is live" (which would drop every
 // route). The next tick retries.
 func (s *Server) listInstances() ([]*runtime.Instance, bool) {
-	insts, err := runtime.ListInstances(config.DirOf(s.registry))
+	insts, _, err := s.instances.refresh()
 	if err != nil {
 		log.Printf("[srcos] list instances: %v", err)
 		return nil, false

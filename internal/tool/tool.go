@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"math/big"
 	"net"
 	"os"
 	"path/filepath"
@@ -419,12 +421,8 @@ func (in Input) CheckValue(v any) error {
 		}
 		return fmt.Errorf("%q is not one of %v", s, in.Values)
 	case TypeInt:
-		n, err := numeric(v)
-		if err != nil {
+		if _, err := integerOf(v); err != nil {
 			return err
-		}
-		if n != float64(int64(n)) {
-			return fmt.Errorf("want an integer, got %v", n)
 		}
 	case TypeFloat:
 		if _, err := numeric(v); err != nil {
@@ -463,6 +461,84 @@ func numeric(v any) (float64, error) {
 	default:
 		return 0, fmt.Errorf("want a number, got %T", v)
 	}
+}
+
+// The float64 forms of int64's bounds. 2^63 is exactly representable and is one
+// past MaxInt64, so `f >= int64UpperBound` is the correct "does not fit" test:
+// `f > float64(math.MaxInt64)` would compare against 2^63 as well and then let
+// int64(f) overflow. -2^63 *is* MinInt64, so it stays valid.
+const (
+	int64UpperBound = 9223372036854775808.0  // 2^63
+	int64LowerBound = -9223372036854775808.0 // -2^63 == MinInt64
+)
+
+// integerOf reads an integer without going through float64.
+//
+// Going through float64 used to accept 2^53+1 as "an integer" while rounding it
+// to 2^53 — so the value the validator accepted and the value the tool received
+// (SRCOS_PARAM_* keeps the original text) were different numbers — and it made
+// int64 overflow undefined. json.Number.Int64 is exact; a literal that is not an
+// integer literal ("12.0", "1e3") is read *exactly* as a rational, so neither a
+// fractional literal nor one beyond int64 can be rounded into an accepted value.
+// "12.0" stays accepted: submissions that serialize an integer that way exist.
+func integerOf(v any) (int64, error) {
+	switch x := v.(type) {
+	case json.Number:
+		if n, err := x.Int64(); err == nil {
+			return n, nil
+		}
+		return integralLiteral(x.String())
+	case int:
+		return int64(x), nil
+	case int64:
+		return x, nil
+	case float64:
+		return integralFloat(x)
+	case float32:
+		return integralFloat(float64(x))
+	case string:
+		s := strings.TrimSpace(x)
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return n, nil
+		}
+		return integralLiteral(s)
+	default:
+		return 0, fmt.Errorf("want an integer, got %T", v)
+	}
+}
+
+// integralLiteral reads a decimal literal exactly and requires it to be a whole
+// number that fits in int64. big.Rat parses "12.0", "1e3" and "1.5" without the
+// rounding float64 would apply (which is how 9007199254740992.5 used to become
+// 9007199254740992).
+func integralLiteral(s string) (int64, error) {
+	if s == "" || strings.Contains(s, "/") {
+		// big.Rat also parses a rational ("4/2"); a contract value does not.
+		return 0, fmt.Errorf("want an integer, got %q", s)
+	}
+	r, ok := new(big.Rat).SetString(s)
+	if !ok {
+		return 0, fmt.Errorf("want an integer, got %q", s)
+	}
+	if !r.IsInt() {
+		return 0, fmt.Errorf("want an integer, got %s", s)
+	}
+	num := r.Num()
+	if !num.IsInt64() {
+		return 0, fmt.Errorf("%s does not fit in a 64-bit integer", s)
+	}
+	return num.Int64(), nil
+}
+
+// integralFloat accepts a float that already holds an exact int64.
+func integralFloat(f float64) (int64, error) {
+	if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
+		return 0, fmt.Errorf("want an integer, got %v", f)
+	}
+	if f >= int64UpperBound || f < int64LowerBound {
+		return 0, fmt.Errorf("%v does not fit in a 64-bit integer", f)
+	}
+	return int64(f), nil
 }
 
 // Load reads and validates a tool.yaml from dir.

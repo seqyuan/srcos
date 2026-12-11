@@ -361,11 +361,18 @@ func TestGrantsFilterTheCatalogue(t *testing.T) {
 	if strings.Contains(res.Body.String(), `"demo"`) {
 		t.Fatalf("a denied tool is still listed: %s", res.Body)
 	}
-	// And describing it must say "not authorized" rather than "unknown",
-	// because the difference is what the user asks an admin about.
+	// And describing it must not distinguish "exists but not granted" from
+	// "does not exist": a different body would let a user enumerate tools they
+	// may not see, one id at a time.
 	res = h.get(t, "/api/tools/demo")
-	if res.Code != 404 || !strings.Contains(res.Body.String(), "not authorized") {
+	if res.Code != 404 {
 		t.Fatalf("status = %d body = %s", res.Code, res.Body)
+	}
+	if strings.Contains(res.Body.String(), "not authorized") {
+		t.Fatalf("an ungranted tool must look unknown: %s", res.Body)
+	}
+	if !strings.Contains(res.Body.String(), "unknown tool demo") {
+		t.Fatalf("body = %s, want the same answer as an unknown tool", res.Body)
 	}
 }
 

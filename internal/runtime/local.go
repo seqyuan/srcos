@@ -229,7 +229,11 @@ func (l *Local) Start(ctx context.Context, req StartRequest) (Handle, error) {
 // can be inspected and stopped by name, and its exit status is recorded by
 // systemd itself, so a verdict survives the death of this process (ADR-022).
 func (l *Local) startTask(ctx context.Context, req StartRequest, inner []string, logFile *os.File) (Handle, error) {
-	path, args, limiterName := l.taskCommand(ctx, req, inner)
+	path, args, limiterName, err := l.taskCommand(ctx, req, inner)
+	if err != nil {
+		logFile.Close()
+		return nil, err
+	}
 
 	if limiterName == "systemd-run" {
 		// A unit name is derived from the instance id, so a *re-run* of the same
@@ -308,8 +312,15 @@ func (l *Local) startTask(ctx context.Context, req StartRequest, inner []string,
 
 // taskCommand renders the task invocation, wrapping in the strongest resource
 // limiter this host offers.
-func (l *Local) taskCommand(ctx context.Context, req StartRequest, inner []string) (string, []string, string) {
+//
+// The error is a refusal to build a command line that cannot be represented
+// safely (see verdictCommand); it is not a runtime failure.
+func (l *Local) taskCommand(ctx context.Context, req StartRequest, inner []string) (string, []string, string, error) {
 	if l.useSystemd() {
+		verdict, err := verdictCommand(req.LogPath)
+		if err != nil {
+			return "", nil, "", err
+		}
 		args := []string{"--user", "--unit", req.UnitName, "--quiet", "--wait"}
 		for _, p := range req.Limiter.SystemdProps {
 			args = append(args, "-p", p)
@@ -319,7 +330,7 @@ func (l *Local) taskCommand(ctx context.Context, req StartRequest, inner []strin
 		args = append(args,
 			"-p", "StandardOutput=append:"+req.LogPath,
 			"-p", "StandardError=append:"+req.LogPath,
-			"-p", verdictCommand(req.LogPath))
+			"-p", verdict)
 		if req.View.Degraded {
 			// In a sandbox the working directory is set by bwrap (--chdir); a unit
 			// would otherwise start in / and the tool could not find its job dir.
@@ -332,15 +343,15 @@ func (l *Local) taskCommand(ctx context.Context, req StartRequest, inner []strin
 			args = append(args, "-p", "WorkingDirectory="+req.Cwd)
 		}
 		args = append(args, "--")
-		return "systemd-run", append(args, inner...), "systemd-run"
+		return "systemd-run", append(args, inner...), "systemd-run", nil
 	}
 	if len(req.Limiter.PrlimitArgs) > 0 {
 		if path, err := exec.LookPath("prlimit"); err == nil {
 			args := append([]string{}, req.Limiter.PrlimitArgs...)
-			return path, append(append(args, "--"), inner...), "prlimit"
+			return path, append(append(args, "--"), inner...), "prlimit", nil
 		}
 	}
-	return inner[0], inner[1:], "none"
+	return inner[0], inner[1:], "none", nil
 }
 
 // startService launches a transient unit and returns as soon as it is
@@ -448,12 +459,54 @@ func verdictPath(logPath string) string { return logPath + ".verdict" }
 // it. Without this the record would have to admit "no verdict" (ADR-022).
 //
 // The leading '-' ignores a failure of the command itself: failing to write
-// the verdict must never turn a successful run into a failed one. The path is
-// single-quoted for the shell because systemd parses this value as a command
-// line; SRCOS path construction (validated user and tool ids) is what makes
-// that safe.
-func verdictCommand(logPath string) string {
-	return fmt.Sprintf(`ExecStopPost=-/bin/sh -c "echo $EXIT_STATUS $SERVICE_RESULT > '%s'"`, verdictPath(logPath))
+// the verdict must never turn a successful run into a failed one.
+//
+// The path is not interpolated into the shell program text. It is passed as a
+// positional argument to `sh -c` and expanded as "$1", so even a path that
+// somehow slipped past the allowlist could not become shell syntax. The
+// allowlist is still enforced first: the id in the path comes from a job
+// directory name, which a tool can create inside its own workspace (see
+// job.ValidID) — defense in depth, because a quoting bug must not be the only
+// thing between a tool and the OS user's shell.
+//
+// shell semantics ($EXIT_STATUS / $SERVICE_RESULT, the '-' prefix) are
+// preserved.
+func verdictCommand(logPath string) (string, error) {
+	path := verdictPath(logPath)
+	if err := checkVerdictPath(path); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`ExecStopPost=-/bin/sh -c 'echo $EXIT_STATUS $SERVICE_RESULT > "$1"' srcos-verdict '%s'`, path), nil
+}
+
+// checkVerdictPath refuses a verdict path whose characters could not be
+// represented safely in a command line. It is intentionally stricter than the
+// host filesystem: real paths only use letters, digits and a handful of
+// separators, so refusing the rest costs nothing and removes the class.
+func checkVerdictPath(path string) error {
+	if path == "" {
+		return errors.New("empty verdict path")
+	}
+	if !strings.HasPrefix(path, "/") {
+		return fmt.Errorf("verdict path %q must be absolute", path)
+	}
+	for _, r := range path {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '/', r == '_', r == '-', r == '.', r == '+', r == ':', r == '@', r == ',', r == '=', r == ' ':
+		default:
+			return fmt.Errorf("verdict path %q contains an unsafe character %q", path, r)
+		}
+	}
+	// `..` cannot change the path inside single quotes, but a component that
+	// walks upward is never what SRCOS constructs; treat it as an error rather
+	// than silently accepting a path outside the log directory.
+	for _, part := range strings.Split(path, "/") {
+		if part == ".." {
+			return fmt.Errorf("verdict path %q must not contain '..'", path)
+		}
+	}
+	return nil
 }
 
 // appendLauncherFailure writes a launcher's own error into the instance log.

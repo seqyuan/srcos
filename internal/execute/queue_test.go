@@ -217,6 +217,32 @@ func TestQueueLeavesFinishedHistoryAlone(t *testing.T) {
 	}
 }
 
+// A record in a terminal state is "attempted", whatever the state is. The one
+// this matters most for is `stopped`, which is what a reconcile writes when a
+// launch outcome is unknown (a gateway that died between "start" and
+// "running"): re-running it would be the duplicate execution the pre-write
+// exists to prevent.
+func TestQueueDoesNotRerunATaskSettledAsUnknown(t *testing.T) {
+	f := newFixture(t, allowAll(t))
+	id, _ := submitRaw(t, f, "alice", "demo", "unknown")
+	instID := runtime.InstanceID("alice", "demo", id)
+	writeRecord(t, f.configDir, instID, runtime.StateStopped)
+
+	if n := f.drain(t); n != 0 {
+		t.Fatalf("queue restarted %d unknown-outcome job(s)", n)
+	}
+	if f.backend.count() != 0 {
+		t.Fatal("a job with a terminal record must never be started again")
+	}
+	rec, err := runtime.LoadInstance(runtime.InstancePath(f.configDir, instID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.State != runtime.StateStopped {
+		t.Fatalf("state = %s, want the settled record left alone", rec.State)
+	}
+}
+
 // writeRecord drops a minimal instance record for tests.
 func writeRecord(t *testing.T, configDir, id string, state runtime.State) {
 	t.Helper()
@@ -277,4 +303,42 @@ func TestQueueWaitsForACompleteJobFile(t *testing.T) {
 	}
 	waitInstance(t, f.configDir, runtime.InstanceID("alice", "demo", id), runtime.StateRunning)
 	f.releaseAndSettle(t)
+}
+
+// `srcos job prune` removes old records. The queue must not interpret the
+// missing record as "never executed" and re-run the submission: prune retires
+// job.json first, so the job is no longer discoverable at all.
+func TestQueueDoesNotRunAJobWhoseRecordWasPruned(t *testing.T) {
+	f := newFixture(t, allowAll(t))
+	id, dir := submitRaw(t, f, "alice", "demo", "pruned")
+	instID := runtime.InstanceID("alice", "demo", id)
+	old := time.Now().UTC().Add(-40 * 24 * time.Hour)
+	path := runtime.InstancePath(f.configDir, instID)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.SaveInstance(path, &runtime.Instance{
+		ID: instID, User: "alice", Tool: "demo", Kind: "task",
+		State: runtime.StateSucceeded, WorkDir: dir,
+		StartedAt: old, EndedAt: old,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Something the tool wrote beside job.json is user data and must survive.
+	if err := os.WriteFile(filepath.Join(dir, "result.txt"), []byte("kept"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := runtime.PruneInstances(f.configDir, 30*24*time.Hour, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.drain(t); n != 0 {
+		t.Fatalf("the queue restarted %d pruned job(s)", n)
+	}
+	if f.backend.count() != 0 {
+		t.Fatal("a pruned job must not be started")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "result.txt")); err != nil {
+		t.Fatalf("prune deleted the tool's output: %v", err)
+	}
 }

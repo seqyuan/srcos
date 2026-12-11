@@ -55,7 +55,7 @@ func TestDoctorReportCleanDeployment(t *testing.T) {
 	if code := doctorExitCode(checks); code != 0 {
 		t.Fatalf("clean deployment exit = %d: %+v", code, checks)
 	}
-	for _, name := range []string{"config", "data", "claims", "tools", "storages", "environments", "flows"} {
+	for _, name := range []string{"config", "state", "users", "data", "claims", "tools", "storages", "environments", "flows"} {
 		c, ok := findCheck(checks, name)
 		if !ok {
 			t.Errorf("missing check %s: %+v", name, checks)
@@ -124,5 +124,83 @@ expose: []
 	checks = doctorReport(configDir, toolsDir, flowsDir)
 	if c, ok := findCheck(checks, "flows"); !ok || c.Status != "fail" || !strings.Contains(c.Detail, "missing") {
 		t.Fatalf("flows = %+v", c)
+	}
+}
+
+// A missing state.yaml is normal (the first start generates a secret) and must
+// not fail the deployment. A malformed or world-readable one must.
+func TestDoctorReportChecksStateFile(t *testing.T) {
+	configDir, toolsDir, flowsDir := doctorFixture(t)
+
+	// Absent: a warning, not a failure.
+	checks := doctorReport(configDir, toolsDir, flowsDir)
+	if c, ok := findCheck(checks, "state"); !ok || c.Status != "warn" {
+		t.Fatalf("missing state.yaml = %+v", c)
+	}
+	if doctorExitCode(checks) != 0 {
+		t.Fatalf("a missing state.yaml must not fail doctor: %+v", checks)
+	}
+
+	// Valid and 0600: ok.
+	statePath := filepath.Join(configDir, "state.yaml")
+	if err := os.WriteFile(statePath, []byte("server:\n  port: 8080\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checks = doctorReport(configDir, toolsDir, flowsDir)
+	if c, ok := findCheck(checks, "state"); !ok || c.Status != "ok" {
+		t.Fatalf("valid state.yaml = %+v", c)
+	}
+
+	// Wrong permissions: the file holds the session secret.
+	if err := os.Chmod(statePath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	checks = doctorReport(configDir, toolsDir, flowsDir)
+	if c, ok := findCheck(checks, "state"); !ok || c.Status != "fail" {
+		t.Fatalf("world-readable state.yaml = %+v", c)
+	}
+	if doctorExitCode(checks) != 1 {
+		t.Fatal("an insecure state.yaml must fail doctor")
+	}
+
+	// Unparseable: fail.
+	if err := os.Chmod(statePath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, []byte("server: [not valid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checks = doctorReport(configDir, toolsDir, flowsDir)
+	if c, ok := findCheck(checks, "state"); !ok || c.Status != "fail" {
+		t.Fatalf("malformed state.yaml = %+v", c)
+	}
+}
+
+// A user config that does not parse is skipped by the registry, which makes the
+// account look nonexistent at login. Doctor must name it.
+func TestDoctorReportChecksUserConfigs(t *testing.T) {
+	configDir, toolsDir, flowsDir := doctorFixture(t)
+	usersDir := filepath.Join(configDir, "users")
+	if err := os.MkdirAll(usersDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	good := "auth:\n  password_hash: \"" + strings.Repeat("1", 64) + "\"\nservices: []\n"
+	if err := os.WriteFile(filepath.Join(usersDir, "alice.yaml"), []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checks := doctorReport(configDir, toolsDir, flowsDir)
+	if c, ok := findCheck(checks, "users"); !ok || c.Status != "ok" || !strings.Contains(c.Detail, "1 user") {
+		t.Fatalf("good users = %+v", c)
+	}
+
+	if err := os.WriteFile(filepath.Join(usersDir, "bob.yaml"), []byte("auth: [broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checks = doctorReport(configDir, toolsDir, flowsDir)
+	if c, ok := findCheck(checks, "users"); !ok || c.Status != "fail" || !strings.Contains(c.Detail, "bob.yaml") {
+		t.Fatalf("bad user config = %+v", c)
+	}
+	if doctorExitCode(checks) != 1 {
+		t.Fatal("an unparseable user config must fail doctor")
 	}
 }

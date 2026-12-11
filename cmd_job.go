@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/seqyuan/srcos/internal/config"
 	"github.com/seqyuan/srcos/internal/environment"
 	"github.com/seqyuan/srcos/internal/grant"
+	"github.com/seqyuan/srcos/internal/inspect"
 	"github.com/seqyuan/srcos/internal/job"
 	"github.com/seqyuan/srcos/internal/portpool"
 	"github.com/seqyuan/srcos/internal/route"
@@ -710,6 +712,18 @@ func runSvcList(args []string) {
 }
 
 func runSvcReconcile(args []string) {
+	if err := svcReconcile(args); err != nil {
+		fatalf("%v", err)
+	}
+}
+
+// svcReconcile does the work and reports partial failure through its error.
+//
+// The adopted/orphaned lists are printed *before* the error is returned: an
+// operator has to see what did happen, and an ops script has to see a non-zero
+// exit when something did not (a service that could not be adopted, a tool
+// package that is gone).
+func svcReconcile(args []string) error {
 	fs := newFlagSet("svc reconcile")
 	configDir := configDirFlag(fs)
 	toolsDir := fs.String("tools-dir", "", "tool package root")
@@ -720,18 +734,25 @@ func runSvcReconcile(args []string) {
 	user := resolveUser(*userFlag)
 	runner, routes, err := buildRunner(*configDir, resolveToolsDir(*toolsDir, *configDir), user, nil)
 	if err != nil {
-		fatalf("%v", err)
+		return err
 	}
-	adopted, orphaned, err := runner.Reconcile(context.Background())
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
-	}
+	adopted, orphaned, rerr := runner.Reconcile(context.Background())
 	fmt.Printf("adopted  %d %v\n", len(adopted), adopted)
 	fmt.Printf("orphaned %d %v\n", len(orphaned), orphaned)
 	fmt.Printf("routes   %d live\n", routes.Len())
+	return rerr
 }
 
 func runSvcReap(args []string) {
+	if err := svcReap(args); err != nil {
+		fatalf("%v", err)
+	}
+}
+
+// svcReap is runSvcReap's implementation: it prints what it stopped, then
+// reports the failures. A sweep that could not stop some services must not look
+// like a clean run to a script.
+func svcReap(args []string) error {
 	fs := newFlagSet("svc reap")
 	configDir := configDirFlag(fs)
 	toolsDir := fs.String("tools-dir", "", "tool package root")
@@ -742,7 +763,7 @@ func runSvcReap(args []string) {
 	user := resolveUser(*userFlag)
 	runner, _, err := buildRunner(*configDir, resolveToolsDir(*toolsDir, *configDir), user, nil)
 	if err != nil {
-		fatalf("%v", err)
+		return err
 	}
 	// The proxy's heartbeat is what makes idleTTL mean "no traffic" rather than
 	// "started a while ago": read the same journal the gateway writes.
@@ -753,19 +774,17 @@ func runSvcReap(args []string) {
 	}
 	insts, err := runtime.ListInstances(*configDir)
 	if err != nil {
-		fatalf("%v", err)
+		return err
 	}
-	stopped, err := reaper.Sweep(context.Background(), time.Now(), insts)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
-	}
-	if len(stopped) == 0 {
+	stopped, serr := reaper.Sweep(context.Background(), time.Now(), insts)
+	if len(stopped) > 0 {
+		for _, s := range stopped {
+			fmt.Printf("stopped %s\n", s)
+		}
+	} else if serr == nil {
 		fmt.Println("nothing to reap")
-		return
 	}
-	for _, s := range stopped {
-		fmt.Printf("stopped %s\n", s)
-	}
+	return serr
 }
 
 // serviceJob builds a Job from CLI flags for a service, which has no
@@ -792,8 +811,8 @@ func serviceJob(t *tool.Tool, name string, params, tags kvList) *job.Job {
 func runJobList(args []string) {
 	fs := newFlagSet("job list")
 	configDir := configDirFlag(fs)
-	_ = fs.String("user", "", "filter by user")
-	_ = fs.String("tool", "", "filter by tool")
+	userFilter := fs.String("user", "", "only instances of this SRCOS user")
+	toolFilter := fs.String("tool", "", "only instances of this tool id")
 	var positional []string
 	parseFlagsLoose(fs, args, &positional)
 
@@ -801,11 +820,17 @@ func runJobList(args []string) {
 	if err != nil {
 		fatalf("%v", err)
 	}
+	insts = filterInstances(insts, *userFilter, *toolFilter)
 	if len(insts) == 0 {
+		if *userFilter != "" || *toolFilter != "" {
+			fmt.Printf("no instances match --user=%q --tool=%q\n", *userFilter, *toolFilter)
+			return
+		}
 		fmt.Println("no instances recorded")
 		return
 	}
 	// id 形如 <user>-<tool>-<slug>-<hex>，宽度按实际内容算，避免表格错位。
+	// 宽度只算过遮后的集合：多用户部署里，别人的长 id 不该把本用户的表拉宽。
 	wID, wTool, wState, wDur := len("INSTANCE"), len("TOOL"), len("STATE"), len("DURATION")
 	for _, i := range insts {
 		wID = max(wID, len(i.ID))
@@ -818,6 +843,29 @@ func runJobList(args []string) {
 		fmt.Printf("%-*s %-*s %-*s %-6d %-*s %s\n",
 			wID, i.ID, wTool, i.Tool, wState, i.State, i.ExitCode, wDur, i.Duration, i.JobName)
 	}
+}
+
+// filterInstances narrows a list by user and/or tool; an empty argument means
+// "no filter on this field".
+//
+// The match is on the record's own fields, not on the instance id: an id already
+// encodes user and tool, but guessing from the id string would break on ids a
+// legacy record wrote differently (and on ids a user cannot type).
+func filterInstances(insts []*runtime.Instance, user, toolID string) []*runtime.Instance {
+	if user == "" && toolID == "" {
+		return insts
+	}
+	out := make([]*runtime.Instance, 0, len(insts))
+	for _, i := range insts {
+		if user != "" && i.User != user {
+			continue
+		}
+		if toolID != "" && i.Tool != toolID {
+			continue
+		}
+		out = append(out, i)
+	}
+	return out
 }
 
 func runJobStatus(args []string) {
@@ -837,8 +885,9 @@ func runJobStatus(args []string) {
 func runJobLogs(args []string) {
 	fs := newFlagSet("job logs")
 	configDir := configDirFlag(fs)
+	tail := fs.Int("tail", inspect.DefaultLogTail, "number of trailing lines to show (max "+strconv.Itoa(inspect.MaxLogTail)+")")
 	var positional []string
-	fs.Usage = func() { fmt.Fprintln(os.Stderr, "usage: srcos job logs <instance-id|job-id>") }
+	fs.Usage = func() { fmt.Fprintln(os.Stderr, "usage: srcos job logs [-tail N] <instance-id|job-id>") }
 	parseFlagsLoose(fs, args, &positional)
 	if len(positional) == 0 {
 		fs.Usage()
@@ -848,17 +897,19 @@ func runJobLogs(args []string) {
 	if inst.LogPath == "" {
 		fatalf("instance %s has no log path", inst.ID)
 	}
-	data, err := os.ReadFile(inst.LogPath)
+	// Read a bounded tail: logs have no size limit, and `job logs` must not pull
+	// a multi-gigabyte log into memory just to show the end of it.
+	out, err := inspect.TailLog(inst.LogPath, *tail)
 	if err != nil {
 		fatalf("%v", err)
 	}
-	if len(data) == 0 {
+	if out == "" {
 		fmt.Printf("(log empty) %s\n", inst.LogPath)
 		return
 	}
 	fmt.Printf("# %s\n", inst.LogPath)
-	os.Stdout.Write(data)
-	if data[len(data)-1] != '\n' {
+	fmt.Print(out)
+	if !strings.HasSuffix(out, "\n") {
 		fmt.Println()
 	}
 }
@@ -868,7 +919,9 @@ func runJobLogs(args []string) {
 // Nothing deletes records on its own, so data/instances grows forever; this is
 // the explicit operator action (mirroring `srcos audit prune`). Only terminal
 // records older than the window go, and only the platform's own bookkeeping
-// (record + log + verdict) — outputs and workspaces are the user's data.
+// (record + log + verdict, plus retiring the job.json submission marker) —
+// outputs and workspaces are the user's data. The marker is retired *before*
+// the record, so the queue cannot mistake a pruned task for one that never ran.
 func runJobPrune(args []string) {
 	fs := newFlagSet("job prune")
 	configDir := configDirFlag(fs)

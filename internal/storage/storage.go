@@ -424,14 +424,23 @@ func (p *fileProvider) Listing(ctx context.Context, storageID, sandboxPath strin
 	}
 	for _, e := range entries {
 		isDir := e.IsDir()
-		// A symlink is reported as its target's kind so the UI does not offer
-		// a "directory" that the jail will later refuse.
+		// A symlink is reported as its target's kind so the UI does not offer a
+		// "directory" that the jail will later refuse. The link is followed
+		// *through the jail*: a link that leaves the storage must not have its
+		// target's existence or kind reported at all — that is cross-boundary
+		// metadata, and "it appears / it does not" is itself an oracle.
+		// ResolveExisting is the same check /api/paths uses for navigation, so
+		// listing and resolving cannot disagree about what is reachable.
 		if e.Type()&os.ModeSymlink != 0 {
-			if fi, err := os.Stat(filepath.Join(host, e.Name())); err == nil {
-				isDir = fi.IsDir()
-			} else {
-				continue // dangling or escaping symlink: not listable
+			resolved, rerr := p.spec.ResolveExisting(joinSandbox(sandboxPath, e.Name()))
+			if rerr != nil {
+				continue // dangling or escaping: not listable
 			}
+			fi, serr := os.Stat(resolved)
+			if serr != nil {
+				continue
+			}
+			isDir = fi.IsDir()
 		}
 		if sel == SelectFile && isDir {
 			continue

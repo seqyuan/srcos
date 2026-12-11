@@ -18,6 +18,10 @@ type stubBackend struct {
 	gone       bool
 	verdict    ExitStatus
 	hasVerdict bool
+	// onGone, when set, runs while the tick is deciding. Tests use it to model
+	// another writer (an explicit stop, a restart, a concurrent tick) landing
+	// between the read and the write.
+	onGone func()
 }
 
 func (b *stubBackend) TaskExit(ctx context.Context, inst *Instance) (ExitStatus, bool) {
@@ -32,7 +36,12 @@ func (b *stubBackend) Start(ctx context.Context, req StartRequest) (Handle, erro
 
 func (b *stubBackend) UnitAlive(ctx context.Context, inst *Instance) bool { return b.alive }
 
-func (b *stubBackend) UnitGone(ctx context.Context, inst *Instance) bool { return b.gone }
+func (b *stubBackend) UnitGone(ctx context.Context, inst *Instance) bool {
+	if b.onGone != nil {
+		b.onGone()
+	}
+	return b.gone
+}
 
 // saveTestInstance writes a record the way a run would have.
 func saveTestInstance(t *testing.T, configDir, id, kind string, state State) *Instance {

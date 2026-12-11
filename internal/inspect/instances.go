@@ -194,11 +194,11 @@ func (r *Reader) Logs(username, needle string, tail int) (string, error) {
 	if tail > MaxLogTail {
 		tail = MaxLogTail
 	}
-	data, err := os.ReadFile(rec.LogPath)
+	out, err := TailLog(rec.LogPath, tail)
 	if err != nil {
 		return "", fmt.Errorf("%w: no log for %s", ErrNotFound, rec.ID)
 	}
-	return tailLines(string(data), tail), nil
+	return out, nil
 }
 
 // tailLines returns the last n lines, with a marker when the read was

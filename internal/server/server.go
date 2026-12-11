@@ -90,6 +90,10 @@ type Server struct {
 	// with the API handler; the gateway's own decisions (reconcile, reaper) can
 	// record into it as well.
 	audit *audit.Recorder
+	// instances is the record snapshot the scan tick publishes and /-/metrics
+	// reads, so an unauthenticated scrape does not trigger a full directory scan
+	// (see snapshot.go).
+	instances *instanceSnapshot
 }
 
 // Options carries the seams the gateway needs beyond the user registry:
@@ -372,6 +376,9 @@ func NewWithOptions(state *config.StateConfig, configDir string, opts Options) *
 		activeConns:     proxy.NewActiveConns(),
 		runner:          opts.Supervisor,
 		audit:           auditRec,
+		instances: newInstanceSnapshot(func() ([]*runtime.Instance, error) {
+			return runtime.ListInstances(config.DirOf(registry))
+		}),
 	}
 	if srv.runner != nil {
 		srv.reaper = &runtime.Reaper{

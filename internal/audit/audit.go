@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -280,7 +281,7 @@ func (r *Recorder) Record(e Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.appendLocked(e); err != nil {
-		r.warn("%v", err)
+		r.warn("write failed", "dir", r.dir, "err", err)
 	}
 }
 
@@ -319,7 +320,7 @@ func (r *Recorder) appendLocked(e Event) error {
 	// put the network on the request path.
 	if err == nil && r.fwd != nil {
 		if serr := r.fwd.Spool(e); serr != nil {
-			r.warn("forward: %v", serr)
+			r.warn("forward failed", "dir", r.dir, "err", serr)
 		}
 	}
 	return err
@@ -395,12 +396,18 @@ func lastHashInFile(f *os.File) (string, error) {
 // event, so there is nothing to release.
 func (r *Recorder) Close() error { return nil }
 
-func (r *Recorder) warn(format string, a ...any) {
+// warn reports an audit failure, once per process.
+//
+// It goes through log/slog rather than os.Stderr: the audit writes alongside the
+// gateway, and the gateway's `--log-format json` handler owns that stream. A bare
+// fmt.Fprintf here would inject a text line into a one-JSON-object-per-line
+// stream and break every consumer of it.
+func (r *Recorder) warn(msg string, args ...any) {
 	if r.warned {
 		return
 	}
 	r.warned = true
-	fmt.Fprintf(os.Stderr, "[srcos] audit: "+format+"\n", a...)
+	slog.Warn("audit: "+msg, append([]any{"component", "audit"}, args...)...)
 }
 
 // ParseSince turns "7d" / "2h30m" / an RFC3339 timestamp into a cutoff time.
@@ -664,9 +671,13 @@ func listFiles(dataDir string) ([]string, error) {
 	return files, nil
 }
 
-// scan calls fn for every well-formed event in path. A corrupt line is skipped
-// with a warning rather than aborting the read: losing the rest of a day
-// because one line was truncated is worse than the truncation.
+// scan calls fn for every well-formed event in path. Corrupt lines are skipped
+// rather than aborting the read: losing the rest of a day because one line was
+// truncated is worse than the truncation.
+//
+// The skips are reported once per file, with a count, at the end. Reporting each
+// malformed line would let a single truncated write turn into a log line per
+// refresh of the admin page (Query re-reads the day file every time).
 func scan(path string, fn func(Event)) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -676,6 +687,8 @@ func scan(path string, fn func(Event)) error {
 	sc := bufio.NewScanner(f)
 	// Audit lines can carry a params map; lift the 64KB default.
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	malformed := 0
+	var firstErr error
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -683,10 +696,20 @@ func scan(path string, fn func(Event)) error {
 		}
 		var e Event
 		if err := json.Unmarshal([]byte(line), &e); err != nil {
-			fmt.Fprintf(os.Stderr, "[srcos] audit: skipping malformed line in %s: %v\n", path, err)
+			malformed++
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
 		fn(e)
 	}
-	return sc.Err()
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	if malformed > 0 {
+		slog.Warn("audit: skipped malformed lines",
+			"component", "audit", "file", path, "count", malformed, "err", firstErr)
+	}
+	return nil
 }

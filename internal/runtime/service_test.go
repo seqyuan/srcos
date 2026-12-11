@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -666,4 +667,95 @@ func (b *publishingBackend) Name() string { return "publishes" }
 
 func (b *publishingBackend) Start(ctx context.Context, req StartRequest) (Handle, error) {
 	return &externalHandle{target: b.target}, nil
+}
+
+// fixedPorts hands out one pre-chosen port, so a test can put a listener of its
+// own on the port the instance will be told to bind.
+type fixedPorts struct {
+	mu       sync.Mutex
+	port     int
+	released []int
+}
+
+func (p *fixedPorts) Acquire(string) (int, error) { return p.port, nil }
+
+func (p *fixedPorts) Release(port int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.released = append(p.released, port)
+}
+
+func (p *fixedPorts) Reserve(int, string) error { return nil }
+
+// TestStartServiceRefusesAPortServedByAnotherProcess is the regression test for
+// the port pool's bind→close TOCTOU: the pool probes a port by binding and
+// closing it, and a process of the same OS user can take the port before the
+// instance does. The healthcheck cannot tell the difference — it only asks
+// "does something answer?" — so without the listener ownership check the gateway
+// would publish a route whose traffic lands in the squatter's process, with the
+// gateway as its origin.
+//
+// Here the squatter is the test's own HTTP server and the service never binds
+// at all: the healthcheck passes, and the start must still fail.
+func TestStartServiceRefusesAPortServedByAnotherProcess(t *testing.T) {
+	h := newServiceHarness(t)
+
+	squatter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "not the service")
+	}))
+	defer squatter.Close()
+	_, portStr, err := net.SplitHostPort(strings.TrimPrefix(squatter.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A service that never binds: everything the healthcheck sees comes from the
+	// squatter.
+	if err := os.WriteFile(filepath.Join(h.toolDir, "work.sh"),
+		[]byte("#!/usr/bin/env bash\nexec sleep 120\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ports := &fixedPorts{port: port}
+	h.runner.SetPorts(ports)
+	tl := h.tool(t)
+
+	inst, err := h.runner.StartService(context.Background(), tl, nil)
+	if err != nil {
+		t.Fatalf("StartService: %v", err)
+	}
+	if inst.State != StateFailed {
+		t.Fatalf("state = %s, want failed (a foreign listener must fail the start)", inst.State)
+	}
+	if !strings.Contains(inst.Error, "outside this instance") {
+		t.Fatalf("error must say the listener is outside this instance: %s", inst.Error)
+	}
+	if !strings.Contains(inst.Error, fmt.Sprintf("pid %d", os.Getpid())) {
+		t.Fatalf("error must name the foreign pid (%d): %s", os.Getpid(), inst.Error)
+	}
+
+	// No route may be published, the record must be failed on disk, the unit must
+	// be stopped and the port handed back.
+	if h.routes.Len() != 0 {
+		t.Fatal("a hijacked start published a route")
+	}
+	saved, err := LoadInstance(InstancePath(h.configDir, inst.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.State != StateFailed || !strings.Contains(saved.Error, "outside this instance") {
+		t.Fatalf("the record is not the failure: state=%s error=%q", saved.State, saved.Error)
+	}
+	if inst.PID <= 0 {
+		t.Fatal("the degraded service must record the pid it started")
+	}
+	if processAlive(inst.PID) {
+		t.Fatalf("the rejected service's process %d survived", inst.PID)
+	}
+	if len(ports.released) != 1 || ports.released[0] != port {
+		t.Fatalf("released ports = %v, want [%d]", ports.released, port)
+	}
 }

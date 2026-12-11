@@ -3,6 +3,7 @@ package inspect
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -174,6 +175,75 @@ func (r *Reader) followTick() time.Duration {
 		return r.FollowInterval
 	}
 	return defaultFollowInterval
+}
+
+// TailLog returns the last n lines of the log at path, reading at most
+// followTailBytes from the end.
+//
+// Logs have no size limit (a chatty tool can write gigabytes), so a tail must
+// never be implemented as "read the file, then split": one request would pull
+// the whole log into the gateway's heap. This is the shared bounded reader used
+// by the HTTP API, the admin page and `srcos job logs`.
+//
+// Semantics match tailLines for a file small enough to read whole (including
+// the "... (N earlier lines omitted)" marker). For a larger file the omitted
+// count is a lower bound: the bytes before the window were never read, so the
+// line count in it is unknown.
+func TailLog(path string, n int) (string, error) {
+	if n <= 0 {
+		n = DefaultLogTail
+	}
+	if n > MaxLogTail {
+		n = MaxLogTail
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	size := fi.Size()
+	start := int64(0)
+	if size > followTailBytes {
+		start = size - followTailBytes
+	}
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return "", err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, followTailBytes))
+	if err != nil {
+		return "", err
+	}
+	if start == 0 {
+		// The whole file is in memory (bounded by followTailBytes), so the
+		// answer can be exactly what the unbounded implementation would say.
+		return tailLines(string(data), n), nil
+	}
+
+	// The window may begin mid-line; that fragment's beginning is not visible,
+	// so it is not a line this answer can show.
+	i := bytes.IndexByte(data, '\n')
+	if i < 0 {
+		return "", nil // one line longer than the window: nothing complete
+	}
+	body := data[i+1:]
+	if len(body) == 0 {
+		return "", nil
+	}
+	parts := strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
+	dropped := 0
+	if len(parts) > n {
+		dropped = len(parts) - n
+		parts = parts[len(parts)-n:]
+	}
+	marker := "... (earlier lines omitted)\n"
+	if dropped > 0 {
+		marker = fmt.Sprintf("... (at least %d earlier lines omitted)\n", dropped)
+	}
+	return marker + strings.Join(parts, "\n") + "\n", nil
 }
 
 // replayTail emits the last n complete lines already in the file and returns the

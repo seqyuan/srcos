@@ -15,11 +15,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/seqyuan/srcos/internal/config"
 	"github.com/seqyuan/srcos/internal/safefs"
@@ -63,10 +65,31 @@ func Load(dir string) (*Job, error) {
 	if j.SchemaVersion != 1 {
 		return nil, fmt.Errorf("%s: schemaVersion must be 1, got %d", path, j.SchemaVersion)
 	}
-	if strings.TrimSpace(j.Name) == "" {
-		return nil, fmt.Errorf("%s: name is required", path)
+	if err := validName(j.Name); err != nil {
+		return nil, fmt.Errorf("%s: %v", path, err)
 	}
 	return &j, nil
+}
+
+// MaxNameLength bounds the display name, in characters (not bytes).
+//
+// The manifest promises "≤200 字" (docs/tool-spec.md, job.json §7.1). The name
+// travels into job.json — which a tool can write, because /workspace/jobs is
+// tool-writable — and from there into the instance record, every list/scan and
+// the API. Enforcing the bound here is what keeps one submission from turning
+// into a multi-megabyte record nobody can render.
+const MaxNameLength = 200
+
+// validName enforces that bound. utf8.RuneCountInString is used on purpose: a
+// Chinese name is 200 characters even when it is 600 bytes.
+func validName(name string) error {
+	if strings.TrimSpace(name) == "" {
+		return errors.New("name is required")
+	}
+	if n := utf8.RuneCountInString(name); n > MaxNameLength {
+		return fmt.Errorf("name is %d characters; the limit is %d", n, MaxNameLength)
+	}
+	return nil
 }
 
 // Scan lists every job directory under jobsDir, sorted by id. A directory
@@ -88,6 +111,14 @@ func Scan(jobsDir string) (*ScanResult, error) {
 	res := &ScanResult{}
 	for _, e := range entries {
 		if !e.IsDir() {
+			continue
+		}
+		// The directory name is the job id, and ids travel into systemd unit
+		// names, log paths and shell command lines. A tool can create any
+		// directory in its own workspace, so the scan is a trust boundary:
+		// an id that is not in the strict alphabet is reported, never run.
+		if !ValidID(e.Name()) {
+			res.Broken = append(res.Broken, fmt.Sprintf("%q: invalid job directory name (not a valid job id)", e.Name()))
 			continue
 		}
 		dir := filepath.Join(jobsDir, e.Name())
@@ -125,6 +156,13 @@ func Scan(jobsDir string) (*ScanResult, error) {
 func Validate(j *Job, t *tool.Tool) error {
 	var problems []string
 	bad := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
+
+	// The name is validated again here, not only in Load: Validate is the
+	// chokepoint a caller that built a Job in memory (a service start, an
+	// internal submit) has to pass too.
+	if err := validName(j.Name); err != nil {
+		bad("name: %v", err)
+	}
 
 	// ── params ──────────────────────────────────────────────────────────
 	declared := map[string]tool.Input{}
@@ -340,6 +378,22 @@ func Slug(name string) string {
 	}
 	return out
 }
+
+// idPattern is the only shape a job id may have.
+//
+// The same value becomes a directory name, a systemd unit name fragment, a log
+// file name and part of a shell command line, so the alphabet is deliberately
+// narrow: a leading lowercase alphanumeric, then lowercase alphanumerics and
+// `.`, `_`, `-`. In particular no quotes, semicolons, whitespace, slashes or a
+// leading dot (which would also make `..` impossible).
+var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
+
+// ValidID reports whether id is a syntactically valid job id.
+//
+// Every producer inside SRCOS (NewID, IdempotentID) satisfies this; anything
+// else can only come from a directory someone created by hand — possibly a
+// tool writing into its own workspace.
+func ValidID(id string) bool { return idPattern.MatchString(id) }
 
 // NewID allocates a unique job id under jobsDir.
 //
@@ -574,6 +628,11 @@ func SubmitAs(configDir, user, toolID string, j *Job, id string) (string, string
 	}
 	if id == "" {
 		id = NewID(jobsDir, j.Name)
+	} else if !ValidID(id) {
+		// A caller-chosen id (an idempotency key) is caller-controlled input:
+		// reject it here, where the error can still name the submission, rather
+		// than letting it reach a path or a shell command line.
+		return "", "", fmt.Errorf("invalid job id %q: use lowercase letters, digits, '.', '_' and '-' (max 128 characters, must not start with '.')", id)
 	}
 	dir := filepath.Join(jobsDir, id)
 	if _, err := os.Stat(filepath.Join(dir, "job.json")); err == nil {

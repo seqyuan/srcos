@@ -59,9 +59,15 @@ var ErrExhausted = fmt.Errorf("port pool exhausted")
 //
 // The returned port has been observed free by an actual bind, but it is not
 // held open: the listener is closed before returning so the instance can bind
-// it. Between the two binds the port is only protected by the pool's own
-// bookkeeping, which is enough because SRCOS is the only allocator in this
-// range.
+// it. The pool's bookkeeping only stops *SRCOS* from handing the same port out
+// twice — it cannot stop another process from taking the port while it is
+// briefly free, and a process of the same OS user can do that at any time.
+//
+// That window is closed at the other end, by the runtime: before a service's
+// route is published, StartService verifies that every process LISTENing on the
+// allocated port belongs to the instance (internal/runtime/portowner*.go). A
+// listener that appears *after* that check (SO_REUSEPORT) remains outside what
+// a start-time probe can see, so this is a narrow window, not a guarantee.
 func (p *Pool) Acquire(owner string) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

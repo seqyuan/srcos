@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased — 安全与可靠性评审修复
+
+- **安全**：job 目录名在扫描与提交两处都必须是合法 job id；systemd `ExecStopPost` 的 verdict 路径改为
+  `sh -c '... "$1"'` 的位置参数，不再拼接进 shell 程序文本。此前工具可在自己的 `/workspace/jobs`
+  下创建带 shell 元字符的目录名，在 unit 停止时于沙箱外执行命令。
+- **安全**：`flow cancel` 在使用 run 记录里的 job id 推导实例路径前先校验；`/flow` 对工具可写，
+  被篡改的记录不能再指向其他用户的实例。
+- **可靠性**：`job prune` 先退休 `job.json` 再删实例记录，历史任务不会被队列重跑；日志 tail 从文件
+  尾部最多读 8 MiB，不再把整个日志载入内存；`state.yaml` 与用户配置改为原子写并上报失败；
+  `writePending` 不再覆盖 runner 已推进到 running/终态的记录；`EnsureFresh` 在锁内读取 `lastScan`。
+- **流程**：`flow resume` 会重跑失败节点及其下游 skipped 节点，并保留每个样本 unit 的持久化重试预算。
+- **运维**：`srcos doctor` 新增 `state.yaml` 与用户配置解析检查（以及 state 权限检查）；
+  `srcos job logs` 支持 `--tail N`。
+- **安全**：service 启动在发布路由前校验端口监听者属于本实例（degraded 按进程树、systemd 按
+  MainPID/cgroup）；外部进程抢到 portpool 的绑定窗口时启动失败，不再把用户流量交给同源的其他进程。
+  运行期 `SO_REUSEPORT` 后加入的监听者仍超出启动检查范围。
+- **流程**：flow 的 user/sample 路径参数现在与直接提交走同一套 storage 闭包校验；
+  binding/output 生成的 `/flow` 路径不受影响。
+- **运维**：`/-/metrics` 读取 ScanLoop 发布的实例快照，新增 `srcos_instances_error`，免认证抓取
+  不再触发全表扫描。
+- **可靠性**：degraded task 在启动前先落 `starting`；启动器崩溃后结算为 `launch outcome unknown`，
+  不会被队列当成未执行而重跑。`ReconcileServices`/`RenewServices`/`WarnExpiringLeases` 改为
+  `UpdateInstance` CAS，并且先落盘再释放端口/撤路由。
+- **CLI**：`svc reconcile`、`svc reap`、`flow cancel` 的部分失败现在退出非零（仍先打印实际结果）；
+  `job list --user/--tool` 真正按记录字段过滤。
+- **契约/健壮性**：`job.name` 限制 200 个字符（按 rune）；`type: int` 使用精确整数解析；
+  `/api/tools/<id>` 对未授权与不存在返回同一文案；storage listing 的 symlink 通过 Jail 解析，
+  越界/悬空链接不再暴露元数据；audit 警告走 `slog`，坏行每文件只报一次。
+- **发布**：release workflow 在发布前跑 `go test -race ./...` 与 degraded `make e2e`；接受并正确
+  标记 semver 预发布 tag。
+
 ## v0.2.0 — 2026-10-27
 
 首个面向人的工具平台版本：工具自带页面，平台拥有执行、挂载、资源、实例与审计。

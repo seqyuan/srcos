@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/seqyuan/srcos/internal/safefs"
 )
 
 type StateConfig struct {
@@ -268,8 +270,18 @@ func LoadState(path string) (*StateConfig, error) {
 			"user_header": s.SSO.UserHeader,
 			"hmac_secret": s.SSO.HMACSecret,
 		}
-		out, _ := yaml.Marshal(raw)
-		os.WriteFile(path, out, 0600)
+		out, err := yaml.Marshal(raw)
+		if err != nil {
+			return nil, fmt.Errorf("marshal state %s: %w", path, err)
+		}
+		// Atomic + fsync: state.yaml is read by the next start (and holds the
+		// session secret), so a crash mid-write must not leave it truncated.
+		// A failure to persist the generated secret is fatal for this load:
+		// pretending it was saved would silently rotate the secret on every
+		// start, invalidating every session.
+		if err := safefs.WriteFileAtomicSynced(path, out, 0600); err != nil {
+			return nil, fmt.Errorf("persist generated session secret to %s: %w", path, err)
+		}
 		log.Printf("[srcos] persisted generated session_secret to %s\n", path)
 	}
 
@@ -341,9 +353,22 @@ func writeStateFile(path string, v interface{}) error {
 	if err != nil {
 		return err
 	}
-	// 0600: state.yaml holds the session_secret.
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		return err
+	// 0600: state.yaml holds the session_secret. Atomic: a reader (or a crash)
+	// must never observe a half-written file.
+	return safefs.WriteFileAtomicSynced(path, data, 0600)
+}
+
+// ParseStateFile reads and parses state.yaml without applying defaults,
+// generating secrets, or writing anything. It is for offline inspection
+// (srcos doctor), where a diagnostic must not mutate the deployment.
+func ParseStateFile(path string) (*StateConfig, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
 	}
-	return os.Chmod(path, 0600)
+	var s StateConfig
+	if err := yaml.Unmarshal(data, &s); err != nil {
+		return nil, fmt.Errorf("parse state %s: %w", path, err)
+	}
+	return &s, nil
 }

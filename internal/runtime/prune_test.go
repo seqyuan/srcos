@@ -137,3 +137,74 @@ func TestListInstancesOrdersNewestFirst(t *testing.T) {
 		}
 	}
 }
+
+// Pruning the record of a task must also retire its submission. Otherwise the
+// queue sees a job with no record and treats it as "never executed" — a prune
+// would silently re-run history.
+func TestPruneRetiresTheSubmissionAndKeepsOutputs(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
+	id := "run-old"
+	jobDir := PathsFor(configDir, "alice", "demo", id).JobDir
+	if err := os.MkdirAll(jobDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jobDir, "job.json"), []byte(`{"schemaVersion":1,"name":"old"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The tool's own output lives beside job.json and is the user's data.
+	if err := os.WriteFile(filepath.Join(jobDir, "result.txt"), []byte("kept"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	inst := seedInstance(t, configDir, id, StateSucceeded,
+		now.Add(-41*24*time.Hour), now.Add(-40*24*time.Hour))
+	inst.WorkDir = jobDir
+	if err := SaveInstance(InstancePath(configDir, inst.ID), inst); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := PruneInstances(configDir, 30*24*time.Hour, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(jobDir, "job.json")); !os.IsNotExist(err) {
+		t.Fatalf("job.json must be retired with the record: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(jobDir, "result.txt")); err != nil {
+		t.Fatalf("a prune must not delete the tool's outputs: %v", err)
+	}
+}
+
+// A service has no job.json; retiring it must be a no-op, not an error.
+func TestPruneSkipsServicesAndForeignWorkDirs(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
+	svc := seedInstance(t, configDir, "svc", StateStopped,
+		now.Add(-41*24*time.Hour), now.Add(-40*24*time.Hour))
+	svc.Kind = "service"
+	svc.WorkDir = PathsFor(configDir, "alice", "demo", "").Workspace
+	if err := os.MkdirAll(svc.WorkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveInstance(InstancePath(configDir, svc.ID), svc); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(svc.WorkDir, "job.json"), []byte(`{"schemaVersion":1,"name":"not a submission"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := PruneInstances(configDir, 30*24*time.Hour, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(svc.WorkDir, "job.json")); err != nil {
+		t.Fatalf("a service workspace must not be touched: %v", err)
+	}
+}

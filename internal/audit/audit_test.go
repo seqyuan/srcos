@@ -1,6 +1,8 @@
 package audit
 
 import (
+	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -419,5 +421,122 @@ func TestChainSurvivesInterleavedRecorders(t *testing.T) {
 	}
 	if events, err := Query(dir, Filter{}); err != nil || len(events) != 20 {
 		t.Fatalf("events = %d (%v), want 20", len(events), err)
+	}
+}
+
+// syncBuffer collects slog output from a handler that may be called from any
+// goroutine the caller happens to use.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// captureJSONLogs points the default slog handler at a JSON buffer for one test.
+func captureJSONLogs(t *testing.T) *syncBuffer {
+	t.Helper()
+	buf := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return buf
+}
+
+func decodeLogLines(t *testing.T, raw string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log line is not JSON (%q): %v", line, err)
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
+// The audit shares the gateway's stderr. Under `--log-format json` every line
+// there must be one JSON object, so an audit warning has to go through slog
+// instead of fmt.Fprintf.
+func TestWarnGoesThroughSlogAsJSON(t *testing.T) {
+	buf := captureJSONLogs(t)
+
+	// A file where the audit directory should be makes MkdirAll fail, which is
+	// the "audit cannot be written" path.
+	base := t.TempDir()
+	blocker := filepath.Join(base, "blocker")
+	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &Recorder{dir: filepath.Join(blocker, "audit")}
+	r.Record(NewEvent(Actor{User: "alice"}, "submit").Allowed())
+	r.Record(NewEvent(Actor{User: "alice"}, "cancel").Allowed()) // still one warning
+
+	lines := decodeLogLines(t, buf.String())
+	if len(lines) != 1 {
+		t.Fatalf("got %d log lines, want one (warn is once per process): %s", len(lines), buf.String())
+	}
+	if lines[0]["level"] != "WARN" {
+		t.Fatalf("level = %v, want WARN", lines[0]["level"])
+	}
+	if msg, _ := lines[0]["msg"].(string); !strings.Contains(msg, "audit") {
+		t.Fatalf("msg = %q, want it to name the audit", msg)
+	}
+}
+
+// A day file with several truncated lines must produce exactly one warning per
+// file — not one per bad line, and not one per read.
+func TestScanReportsMalformedLinesOncePerFile(t *testing.T) {
+	buf := captureJSONLogs(t)
+
+	dir := t.TempDir()
+	r := New(dir)
+	r.Record(NewEvent(Actor{User: "alice"}, "submit").Allowed())
+	r.Close()
+
+	path := filepath.Join(dir, "audit", "audit-"+time.Now().UTC().Format("2006-01-02")+".jsonl")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("{broken one}\n{\"still\":\"broken\"\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	all, err := Query(dir, Filter{})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(all) != 1 {
+		t.Fatalf("the good event must survive: got %d", len(all))
+	}
+	lines := decodeLogLines(t, buf.String())
+	if len(lines) != 1 {
+		t.Fatalf("got %d warnings, want exactly one for the file: %s", len(lines), buf.String())
+	}
+	if count, _ := lines[0]["count"].(float64); count != 2 {
+		t.Fatalf("count = %v, want 2 (the two malformed lines)", lines[0]["count"])
+	}
+	// Reading the same file again must not add a warning per refresh.
+	if _, err := Query(dir, Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	if lines := decodeLogLines(t, buf.String()); len(lines) != 2 {
+		t.Fatalf("a second read must report its own single line, got %d", len(lines))
 	}
 }

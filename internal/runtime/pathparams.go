@@ -29,8 +29,40 @@ func ValidatePathParams(t *tool.Tool, j *job.Job, storages storage.Provider) err
 	if t == nil || j == nil {
 		return nil
 	}
-	params := job.EffectiveParams(j, t)
+	return validatePathValues(t, job.EffectiveParams(j, t), nil, storages)
+}
+
+// ValidatePathInputs applies the same rule as ValidatePathParams to a chosen
+// subset of the tool's inputs.
+//
+// It exists for the flow runner: a flow parameter can come from the platform
+// (an upstream node's `/flow/...` output, or the node's own output mapping) as
+// well as from the user or the sample table. Only the latter two are values a
+// caller chose, and only those have to be inside a declared storage; running
+// the platform's own paths through the storage check would reject the wiring
+// the flow just made.
+//
+// names empty means "every path input" (the behaviour of ValidatePathParams).
+// params are the resolved values, without defaults: a value that is absent here
+// is not checked.
+func ValidatePathInputs(t *tool.Tool, params map[string]any, names []string, storages storage.Provider) error {
+	if t == nil {
+		return nil
+	}
+	return validatePathValues(t, params, names, storages)
+}
+
+// validatePathValues is the single implementation behind ValidatePathParams and
+// ValidatePathInputs.
+func validatePathValues(t *tool.Tool, params map[string]any, names []string, storages storage.Provider) error {
+	selected := map[string]bool{}
+	for _, n := range names {
+		selected[n] = true
+	}
 	for _, in := range t.Interface.Inputs {
+		if len(selected) > 0 && !selected[in.Name] {
+			continue
+		}
 		switch in.Type {
 		case tool.TypeFile, tool.TypeDirectory, tool.TypeDirPath, tool.TypePath:
 		default:

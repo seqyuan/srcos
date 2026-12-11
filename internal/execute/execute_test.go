@@ -17,6 +17,7 @@ import (
 	"github.com/seqyuan/srcos/internal/config"
 	"github.com/seqyuan/srcos/internal/flow"
 	"github.com/seqyuan/srcos/internal/grant"
+	"github.com/seqyuan/srcos/internal/job"
 	"github.com/seqyuan/srcos/internal/route"
 	"github.com/seqyuan/srcos/internal/runtime"
 	"github.com/seqyuan/srcos/internal/tool"
@@ -927,5 +928,60 @@ func TestSubmitAuditCarriesToolDigest(t *testing.T) {
 	}
 	if got != tl.Digest {
 		t.Fatalf("audit digest = %s, want the package's %s", got, tl.Digest)
+	}
+}
+
+// Submit writes the pending record after waking the queue, so the runner can
+// legitimately reach `running` first. A late writePending must not rewrite that
+// record back to pending — otherwise the UI shows the wrong state and the
+// queue's "attempted" bookkeeping is corrupted.
+func TestWritePendingDoesNotOverwriteALiveRecord(t *testing.T) {
+	f := newFixture(t, allowAll(t))
+	tl, err := tool.Find(f.toolsDir, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := &job.Loaded{ID: "run-race", Job: &job.Job{Name: "race"}}
+	instID := runtime.InstanceID("alice", "demo", loaded.ID)
+	path := runtime.InstancePath(f.configDir, instID)
+
+	// The first write creates the pending record (the id must resolve).
+	f.writePending("alice", tl, loaded, instID)
+	rec, err := runtime.LoadInstance(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.State != runtime.StatePending {
+		t.Fatalf("first write = %s, want pending", rec.State)
+	}
+
+	// The runner wins the race and advances the record.
+	if _, _, err := runtime.UpdateInstance(path, func(cur *runtime.Instance) error {
+		cur.State = runtime.StateRunning
+		cur.JobName = "runner-owned"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.writePending("alice", tl, loaded, instID)
+
+	rec, err = runtime.LoadInstance(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.State != runtime.StateRunning || rec.JobName != "runner-owned" {
+		t.Fatalf("writePending overwrote a live record: state=%s name=%s", rec.State, rec.JobName)
+	}
+
+	// A record that does not exist yet is still created.
+	other := &job.Loaded{ID: "run-fresh", Job: &job.Job{Name: "fresh"}}
+	otherID := runtime.InstanceID("alice", "demo", other.ID)
+	f.writePending("alice", tl, other, otherID)
+	fresh, err := runtime.LoadInstance(runtime.InstancePath(f.configDir, otherID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.State != runtime.StatePending {
+		t.Fatalf("fresh record = %s, want pending", fresh.State)
 	}
 }

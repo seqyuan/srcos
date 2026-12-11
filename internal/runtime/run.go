@@ -308,6 +308,26 @@ func canProbeByName(b Backend) bool {
 	return ok && p.CanProbeByName()
 }
 
+// preRecordStarting reports whether RunTask may persist a `starting` record
+// before Start returns.
+//
+//   - systemd local: the unit name is deterministic, so ReconcileTasks can ask
+//     systemd ("is the unit there?" / "what is its verdict?").
+//   - degraded local: the pid does not exist yet, so the record cannot name the
+//     process. Writing it anyway is still the safer failure mode: a crashed
+//     launcher leaves a record nobody can advance, which ReconcileTasks settles
+//     as *unknown* (terminal) instead of leaving `pending` for the task queue to
+//     read as "never ran" and execute a second time.
+//   - sge / external: the unit identity only exists after a remote round-trip,
+//     and a duplicate qsub is a real duplicate computation. Recovering from that
+//     needs a submission-side marker, which is out of scope (docs/handoff.md).
+func preRecordStarting(b Backend) bool {
+	if canProbeByName(b) {
+		return true
+	}
+	return b.Name() == "local"
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 // task
 // ─────────────────────────────────────────────────────────────────────────
@@ -398,12 +418,19 @@ func (r *Runner) RunTaskWithStarted(ctx context.Context, t *tool.Tool, loaded *j
 		InstanceID: inst.ID,
 	}
 
-	// Persist the deterministic unit name before launching. If the process dies
-	// between Start and the `running` write, ReconcileTasks can still ask systemd
-	// whether the unit exists and settle it from its verdict.
-	if canProbeByName(backend) {
-		inst.UnitName = req.UnitName
-		inst.BackendRef = req.UnitName
+	// Persist the fact that a launch is under way before launching.
+	//
+	// With a deterministic unit name this also records the name, so a process
+	// that dies between Start and the `running` write can be settled from
+	// systemd's own verdict. Without one (degraded local) only `starting` is
+	// written: the record then names no process, which is exactly what
+	// ReconcileTasks needs in order to settle the submission as "launch outcome
+	// unknown" instead of letting the queue run it a second time.
+	if preRecordStarting(backend) {
+		if canProbeByName(backend) {
+			inst.UnitName = req.UnitName
+			inst.BackendRef = req.UnitName
+		}
 		inst.State = StateStarting
 		latest, applied, uerr := UpdateInstance(prep.paths.RecordPath, func(cur *Instance) error {
 			if cur.State == StateStopped {
@@ -888,6 +915,30 @@ func (r *Runner) StartServiceWithStarted(ctx context.Context, t *tool.Tool, j *j
 		return fail("healthcheck: %v", err), nil
 	}
 
+	// The pool probes a candidate by binding and closing it, so between that
+	// close and the service's own bind another process of the same OS user can
+	// take the port. The healthcheck cannot tell the difference: it only asks
+	// "does something answer?", and the gateway would then forward this
+	// instance's /proxy traffic to the squatter — same origin, so a hijacked
+	// session rather than a mere collision. The last step before publishing the
+	// route is therefore to prove that every listener on the port is a process
+	// this instance started.
+	//
+	// A backend that publishes its own endpoint (SGE, external) owns the port's
+	// fate elsewhere and never used the pool this way; external services are
+	// started by startExternal, which never gets here.
+	//
+	// Boundary: this closes the *startup* window. A listener added later —
+	// SO_REUSEPORT allows one while we hold the listen socket — is invisible to
+	// a start-time check; that needs socket activation, which the tool contract
+	// does not have.
+	if !h.WantEndpoint() {
+		if err := verifyListeningOwners(inst, h, port); err != nil {
+			_ = h.Stop(context.Background())
+			return fail("%v", err), nil
+		}
+	}
+
 	inst.State = StateRunning
 	inst.Healthcheck = "ok"
 	latest, applied, uerr = r.saveUnlessStoppedGeneration(prep.paths.RecordPath, inst)
@@ -1360,6 +1411,17 @@ func isLeaseWarnCandidate(inst *Instance) bool {
 	return isRenewableService(inst) && !inst.LeaseExpiresAt.IsZero()
 }
 
+// startSettleGrace is how long a task may sit in `starting` before
+// ReconcileTasks is willing to settle it.
+//
+// A live launcher advances the record to `running` in milliseconds, but a scan
+// tick can land in between — and for the windows the platform cannot see (a
+// unit systemd has not created yet) every probe says "dead". Two minutes is an
+// upper bound on that window, not a normal delay: it only ever applies to a
+// record whose launcher died. SGE does not take this path (preRecordStarting is
+// false there).
+const startSettleGrace = 2 * time.Minute
+
 // needsTaskReconcile reports whether a record is a task that had a process:
 // `pending` is a queue position (the task queue owns it), and terminal states
 // are already decided.
@@ -1543,6 +1605,12 @@ func (r *Runner) Reconcile(ctx context.Context) (adopted, orphaned []string, err
 		case !alive && !inst.State.Terminal():
 			// The record says running but nothing is: mark it stopped so the
 			// user sees the truth instead of a card that 502s.
+			//
+			// Unlike ReconcileServices this releases the port before the write,
+			// which is safe only because of *when* it runs: the startup pass owns
+			// the process-wide port pool (nothing else has acquired from it yet),
+			// so there is no second writer for a failed save to confuse. The
+			// periodic pass has no such guarantee and writes first.
 			inst.State = StateStopped
 			inst.EndedAt = time.Now().UTC()
 			inst.Error = "found stopped during startup reconcile"
@@ -1626,25 +1694,47 @@ func (r *Runner) ReconcileServices(ctx context.Context, insts []*Instance) (orph
 			continue
 		}
 
+		// The record is the cross-process decision point, so it is written first
+		// and only if it is still the generation this tick looked at: another
+		// process may have stopped or restarted the service while this tick was
+		// talking to the backend, and a full-record overwrite would resurrect a
+		// dead generation (route back to the old port, new PID/port lost).
+		//
+		// Persisting before touching the port and the route is the same rule in
+		// the other direction: a port released for a record that is still
+		// `running` would be handed to a second instance on the next tick.
+		latest, applied, serr := UpdateInstance(InstancePath(r.opts.ConfigDir, inst.ID), func(cur *Instance) error {
+			if cur.State.Terminal() || !cur.StartedAt.Equal(inst.StartedAt) {
+				return ErrInstanceChanged
+			}
+			cur.State = StateStopped
+			cur.EndedAt = time.Now().UTC()
+			if !cur.StartedAt.IsZero() {
+				cur.Duration = cur.EndedAt.Sub(cur.StartedAt).Round(time.Millisecond).String()
+			}
+			if cur.Error == "" {
+				if deadErr != nil {
+					cur.Error = "unreachable: " + deadErr.Error()
+				} else {
+					cur.Error = "the process is gone; settled by the periodic service reconcile"
+				}
+			}
+			return nil
+		})
+		if serr != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", inst.ID, serr))
+			continue
+		}
+		if !applied {
+			// Someone else already decided (a stop, a restart, another tick).
+			// Their record is the truth: leave the record, its port, its route
+			// and its credential alone.
+			continue
+		}
+		inst = latest
 		r.releaseInstancePort(inst)
 		if r.opts.Routes != nil {
 			r.opts.Routes.DeleteInstance(inst.User, inst.Tool, inst.ID)
-		}
-		inst.State = StateStopped
-		inst.EndedAt = time.Now().UTC()
-		if !inst.StartedAt.IsZero() {
-			inst.Duration = inst.EndedAt.Sub(inst.StartedAt).Round(time.Millisecond).String()
-		}
-		if inst.Error == "" {
-			if deadErr != nil {
-				inst.Error = "unreachable: " + deadErr.Error()
-			} else {
-				inst.Error = "the process is gone; settled by the periodic service reconcile"
-			}
-		}
-		if serr := SaveInstance(InstancePath(r.opts.ConfigDir, inst.ID), inst); serr != nil {
-			problems = append(problems, fmt.Sprintf("%s: %v", inst.ID, serr))
-			continue
 		}
 		r.revokeInstanceCredential(inst)
 		orphaned = append(orphaned, inst.ID)
@@ -1698,10 +1788,25 @@ func (r *Runner) RenewServices(ctx context.Context, insts []*Instance) (renewed 
 		if !did {
 			continue
 		}
-		if serr := SaveInstance(InstancePath(r.opts.ConfigDir, inst.ID), inst); serr != nil {
+		// Only the lease field is written: what the renewer learned is the
+		// scheduler's new ceiling, not the service's lifecycle. A whole-record
+		// overwrite would roll back a `stopping`/`stopped` written while the
+		// qalter round-trip was in flight.
+		latest, applied, serr := UpdateInstance(InstancePath(r.opts.ConfigDir, inst.ID), func(cur *Instance) error {
+			if cur.State.Terminal() || !cur.StartedAt.Equal(inst.StartedAt) {
+				return ErrInstanceChanged
+			}
+			cur.LeaseExpiresAt = inst.LeaseExpiresAt
+			return nil
+		})
+		if serr != nil {
 			problems = append(problems, fmt.Sprintf("%s: %v", inst.ID, serr))
 			continue
 		}
+		if !applied {
+			continue // stopped or replaced meanwhile: not ours to renew
+		}
+		inst = latest
 		renewed = append(renewed, inst.ID)
 		r.auditInstance(inst, "instance.renewed", map[string]any{
 			"until": inst.LeaseExpiresAt.UTC().Format(time.RFC3339),
@@ -1744,11 +1849,25 @@ func (r *Runner) WarnExpiringLeases(ctx context.Context, insts []*Instance) (war
 		if !due || inst.LeaseWarnedDeadline.Equal(inst.LeaseExpiresAt) {
 			continue
 		}
-		inst.LeaseWarnedDeadline = inst.LeaseExpiresAt
-		if serr := SaveInstance(InstancePath(r.opts.ConfigDir, inst.ID), inst); serr != nil {
+		// Only the "already warned about this deadline" marker is written, for
+		// the same reason as RenewServices: the tick must not overwrite a
+		// lifecycle decision another process made in the meantime.
+		warnDeadline := inst.LeaseExpiresAt
+		latest, applied, serr := UpdateInstance(InstancePath(r.opts.ConfigDir, inst.ID), func(cur *Instance) error {
+			if cur.State.Terminal() || !cur.StartedAt.Equal(inst.StartedAt) {
+				return ErrInstanceChanged
+			}
+			cur.LeaseWarnedDeadline = warnDeadline
+			return nil
+		})
+		if serr != nil {
 			problems = append(problems, fmt.Sprintf("%s: %v", inst.ID, serr))
 			continue
 		}
+		if !applied {
+			continue
+		}
+		inst = latest
 		warnings = append(warnings, LeaseWarning{InstanceID: inst.ID, Reason: reason})
 		r.auditInstance(inst, "instance.lease_expiring", map[string]any{
 			"reason":  reason,
@@ -1799,6 +1918,30 @@ func (r *Runner) ReconcileTasks(ctx context.Context, insts []*Instance) (adopted
 				settled = append(settled, inst.ID)
 			}
 			continue
+		}
+
+		// A `starting` record written moments ago belongs to a live launcher.
+		// Settling it here would kill a task that has just been launched — and
+		// with the unit not created yet, every probe would say "dead". Report it
+		// as adopted and leave the record alone.
+		if inst.State == StateStarting && time.Since(inst.StartedAt) < startSettleGrace {
+			adopted = append(adopted, inst.ID)
+			continue
+		}
+
+		// Nothing will ever advance this record. The degraded local path writes
+		// `starting` before Start returns without naming a process (no unit, no
+		// pid), so a crash in that window leaves the launch outcome genuinely
+		// unknown — the child may well be running. A terminal state that says so
+		// is the honest answer, and it is also the safe one: leaving the record
+		// in a non-terminal state would let the task queue treat the submission as
+		// never attempted and run it again, truncating the log and racing on the
+		// same outputs.
+		if inst.State == StateStarting && inst.PID == 0 && inst.BackendRef == "" {
+			inst.State = StateStopped
+			inst.Error = "launch outcome unknown: SRCOS stopped before recording the process, so this task " +
+				"may or may not have run (log: " + inst.LogPath + "). It was not re-run automatically; " +
+				"re-run explicitly with `srcos job run --force` if you need a fresh run."
 		}
 
 		alive := false

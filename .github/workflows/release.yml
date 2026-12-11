@@ -50,17 +50,32 @@ jobs:
         run: |
           set -euo pipefail
           tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "invalid release tag: $tag (want vX.Y.Z)" >&2
+          # vX.Y.Z, optionally with a semver pre-release suffix (v0.3.0-rc.1).
+          # on.push.tags is v*, so a pre-release tag does trigger this workflow:
+          # rejecting it here would only turn a legitimate release into a red run.
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
+            echo "invalid release tag: $tag (want vX.Y.Z or vX.Y.Z-<pre>)" >&2
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "TAG=$tag" >> "$GITHUB_ENV"
+          # A pre-release must not become the repository's "latest" release.
+          if [[ "$tag" == v*-* ]]; then echo "PRERELEASE=1" >> "$GITHUB_ENV"; fi
 
+      # The gates run against the *tagged commit*, which is not necessarily the
+      # commit CI last saw: a tag can be pushed from any branch, and this
+      # workflow can be dispatched for an old one. -race and the degraded-sandbox
+      # e2e are exactly what CI runs, so publishing a commit that fails them
+      # would make the release the one artifact nobody tested.
       - name: vet and test
         run: |
           go vet ./...
-          go test ./...
+          go test -race ./...
+
+      - name: end-to-end (degraded sandbox)
+        env:
+          SRCOS_E2E_SANDBOX: none
+        run: make e2e
 
       - name: build the frontend bundle
         working-directory: webui
@@ -103,16 +118,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          pre=()
+          if [ "${PRERELEASE:-0}" = "1" ]; then pre+=(--prerelease); fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             # A manual/pre-created release: replace assets and notes, never move
             # the tag or create a second release.
             gh release upload "$TAG" dist/srcos-*.tar.gz dist/SHA256SUMS --clobber
-            gh release edit "$TAG" --title "SRCOS $TAG" --notes-file dist/release-notes.md
+            gh release edit "$TAG" --title "SRCOS $TAG" --notes-file dist/release-notes.md "${pre[@]}"
           else
             gh release create "$TAG" dist/srcos-*.tar.gz dist/SHA256SUMS \
               --title "SRCOS $TAG" \
               --notes-file dist/release-notes.md \
-              --verify-tag
+              --verify-tag "${pre[@]}"
           fi
-          gh release view "$TAG" --json url,assets \
-            --jq '{url:.url, assets:[.assets[].name]}'
+          gh release view "$TAG" --json url,isPrerelease,assets \
+            --jq '{url:.url, prerelease:.isPrerelease, assets:[.assets[].name]}'

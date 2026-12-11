@@ -510,7 +510,10 @@ func TestTaskCommandUsesPortableWorkingDirectory(t *testing.T) {
 		LogPath:  "/host/logs/j1.log",
 		Limiter:  Limiter{SystemdProps: []string{"CPUQuota=100%"}},
 	}
-	path, args, limiter := loc.taskCommand(context.Background(), req, []string{"bash", "work.sh"})
+	path, args, limiter, err := loc.taskCommand(context.Background(), req, []string{"bash", "work.sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if path != "systemd-run" || limiter != "systemd-run" {
 		t.Fatalf("path=%q limiter=%q, want systemd-run", path, limiter)
 	}
@@ -571,5 +574,61 @@ func TestServiceCommandSetsWorkingDirectoryOnlyWhenDegraded(t *testing.T) {
 	argv = loc.serviceCommand(req, []string{"python3", "-m", "http.server"})
 	if strings.Contains(strings.Join(argv, "\x00"), "WorkingDirectory=") {
 		t.Fatalf("sandboxed service must not set a host WorkingDirectory: %v", argv)
+	}
+}
+
+// The verdict property is a shell command line built from a path that contains
+// a job id. A tool can create that directory name, so the construction must
+// refuse anything that is not in a strict allowlist — and even then the path
+// travels as an argv element ("$1"), never as part of the shell program text.
+func TestVerdictCommandRefusesUnsafePaths(t *testing.T) {
+	bad := []string{
+		"/data/logs/alice/demo/x'; touch /tmp/pwn; echo '.log",
+		"/data/logs/alice/demo/a;b.log",
+		"/data/logs/alice/demo/a\nb.log",
+		"/data/logs/alice/demo/a`id`.log",
+		"/data/logs/alice/demo/$(id).log",
+		"/data/logs/alice/demo/../../etc/x.log",
+		"/data/logs/alice/demo/a\\b.log",
+		"relative/x.log",
+		"",
+	}
+	for _, path := range bad {
+		if got, err := verdictCommand(path); err == nil {
+			t.Fatalf("verdictCommand(%q) = %q, want an error", path, got)
+		}
+	}
+
+	got, err := verdictCommand("/data/logs/alice/demo/run-1.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The '-' prefix and the shell variables are part of the contract (ADR-022).
+	if !strings.HasPrefix(got, "ExecStopPost=-/bin/sh -c ") {
+		t.Fatalf("verdict property = %q", got)
+	}
+	if !strings.Contains(got, "$EXIT_STATUS") || !strings.Contains(got, "$SERVICE_RESULT") {
+		t.Fatalf("verdict property lost its systemd variables: %q", got)
+	}
+	// The path is a quoted positional argument, not interpolated into the
+	// program text that sh executes.
+	if !strings.Contains(got, `> "$1"`) {
+		t.Fatalf("the log path must be expanded as a positional argument: %q", got)
+	}
+	if !strings.HasSuffix(got, "'/data/logs/alice/demo/run-1.log.verdict'") {
+		t.Fatalf("the verdict path must be a quoted argv element: %q", got)
+	}
+}
+
+// A log path that is legal but contains a space still round-trips: the space is
+// harmless inside single quotes, and the path must not be split into two argv
+// elements.
+func TestVerdictCommandKeepsASpaceInsideTheArgument(t *testing.T) {
+	got, err := verdictCommand("/data/my logs/alice/demo/run-1.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "'/data/my logs/alice/demo/run-1.log.verdict'") {
+		t.Fatalf("a space in the path must stay inside the argument: %q", got)
 	}
 }
