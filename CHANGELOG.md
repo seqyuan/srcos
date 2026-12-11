@@ -1,6 +1,23 @@
 # Changelog
 
-## Unreleased — 安全与可靠性评审修复
+## v0.3.0 — 2026-12-11
+
+安全与可靠性评审修复 + 使用逻辑评审：让等待可解释，让 CLI 自描述。
+
+### 使用逻辑评审（P0）
+
+- **幻影用户拒绝**：`job submit` / `job run` / `svc start` / `flow run`（含 resume）拒绝未注册的
+  用户名（不存在或配置不可读）。队列只消费注册用户的投递目录，此前 `--user ghost` 或
+  `$USER`（OS 账号）回退会提交成功但永远不跑；错误文案指明虚拟账号模型与修法。
+- **等待原因可见**：实例记录新增 `blocked_reason`（API 为 `blockedReason`）：被授权/配额拦下的
+  提交仍是 `pending`，但记录写明原因（任务详情页「等待原因」、`job status` 的 `waiting`）；
+  条件解除后同一提交自动开跑，标注随之消失。语义不变：标注是可见性，不是终态判决。
+- **CLI 帮助系统**：顶层帮助补齐 tool/job/svc/grant 与 flow/audit 的全部子命令；`--help` 不再被
+  全局拦截，子命令用自己的用法回答（退出 0）；新增 `srcos help`；删除过期的 token 只读描述。
+- **提交提示**：`job submit` 末尾改为「queued: 网关自动执行 / follow: job logs / manual: 仅无网关时」，
+  与「提交即执行」的队列模型一致。
+
+### 安全与可靠性评审修复
 
 - **安全**：job 目录名在扫描与提交两处都必须是合法 job id；systemd `ExecStopPost` 的 verdict 路径改为
   `sh -c '... "$1"'` 的位置参数，不再拼接进 shell 程序文本。此前工具可在自己的 `/workspace/jobs`
