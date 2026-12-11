@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -33,6 +34,12 @@ import (
 // ─────────────────────────────────────────────────────────────────────────
 
 func runToolCmd(args []string) {
+	if wantsHelp(args) {
+		fmt.Fprintln(os.Stderr, "usage: srcos tool <list|validate> [options] [dir]")
+		fmt.Fprintln(os.Stderr, "  list              list registered tools (id, version, kind, backend, sandbox)")
+		fmt.Fprintln(os.Stderr, "  validate [dir]    check the contract of every tool, or of one package directory")
+		return
+	}
 	sub := "list"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub = args[0]
@@ -177,6 +184,10 @@ func sandboxStatus(t *tool.Tool) (path string, ok bool, why string) {
 // ─────────────────────────────────────────────────────────────────────────
 
 func runJobCmd(args []string) {
+	if wantsHelp(args) {
+		printJobUsage()
+		return
+	}
 	sub := "list"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub = args[0]
@@ -197,9 +208,23 @@ func runJobCmd(args []string) {
 		runJobPrune(args)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown job subcommand: %s\n", sub)
-		fmt.Fprintln(os.Stderr, "usage: srcos job <submit|run|list|status|logs|prune> [options]")
+		printJobUsage()
 		os.Exit(1)
 	}
+}
+
+func printJobUsage() {
+	fmt.Fprintln(os.Stderr, "usage: srcos job <submit|run|list|status|logs|prune> [options]")
+	fmt.Fprintln(os.Stderr, "")
+	fmt.Fprintln(os.Stderr, "  submit --tool ID -n NAME [--param k=v] [--output PATH] [work.sh]")
+	fmt.Fprintln(os.Stderr, "                        queue a task (a running gateway executes it automatically)")
+	fmt.Fprintln(os.Stderr, "  run --tool ID         consume the queue manually (no gateway / --no-task-drainer)")
+	fmt.Fprintln(os.Stderr, "  list [--user U] [--tool T]   instances, newest first")
+	fmt.Fprintln(os.Stderr, "  status <instance-id|job-id>  one instance's state, waiting reason and paths")
+	fmt.Fprintln(os.Stderr, "  logs [-tail N] <instance-id|job-id>  the log tail")
+	fmt.Fprintln(os.Stderr, "  prune [--keep 30d] [--dry-run]       remove old terminal records and logs")
+	fmt.Fprintln(os.Stderr, "")
+	fmt.Fprintln(os.Stderr, "Each subcommand answers --help with its full options.")
 }
 
 // jobSubmitFlags holds the shared option surface for submit/run/list.
@@ -224,7 +249,7 @@ func newJobFlags(fs *flag.FlagSet) *jobFlags {
 	return &jobFlags{
 		configDir: configDirFlag(fs),
 		toolsDir:  fs.String("tools-dir", "", "tool package root (default <program dir>/tools)"),
-		user:      fs.String("user", "", "SRCOS registered user (default: $USER)"),
+		user:      fs.String("user", "", "SRCOS registered user (default: $SRCOS_USER, then $USER; must exist in config/users/)"),
 		toolID:    fs.String("tool", "", "tool id (required)"),
 		name:      fs.String("n", "", "job display name (default: tool id + timestamp)"),
 		cpu:       fs.Int("cpu", 0, "CPU cores (may only lower the tool ceiling)"),
@@ -258,6 +283,9 @@ func runJobSubmit(args []string) {
 
 	t, root := mustLoadTool(*jf.toolsDir, *jf.configDir, *jf.toolID)
 	user := resolveUser(*jf.user)
+	if err := checkUserExists(*jf.configDir, user); err != nil {
+		fatalf("%v", err)
+	}
 	if err := checkGrant(*jf.configDir, user, t.ID); err != nil {
 		fatalf("%v", err)
 	}
@@ -332,7 +360,9 @@ func runJobSubmit(args []string) {
 	} else {
 		fmt.Printf("  script  tool entry: %s\n", t.Entry)
 	}
-	fmt.Printf("\nnext: srcos job run --tool %s --tools-dir %s\n", t.ID, root)
+	fmt.Printf("\nqueued: a running gateway executes this automatically (no further command needed).\n")
+	fmt.Printf("  follow:  srcos job logs %s\n", jobID)
+	fmt.Printf("  manual:  srcos job run --tool %s --tools-dir %s   (only without a gateway, or with --no-task-drainer)\n", t.ID, root)
 }
 
 func runJobRun(args []string) {
@@ -347,6 +377,9 @@ func runJobRun(args []string) {
 
 	t, root := mustLoadTool(*jf.toolsDir, *jf.configDir, *jf.toolID)
 	user := resolveUser(*jf.user)
+	if err := checkUserExists(*jf.configDir, user); err != nil {
+		fatalf("%v", err)
+	}
 	if *jf.sandbox != "" {
 		// Debug aid: exercise the degraded path without editing tool.yaml.
 		// Deliberately CLI-only so a job.json can never change its own sandbox.
@@ -560,6 +593,10 @@ func buildRunner(configDir, toolsDir, user string, auditRec *audit.Recorder) (*r
 // ─────────────────────────────────────────────────────────────────────────
 
 func runSvcCmd(args []string) {
+	if wantsHelp(args) {
+		printSvcUsage()
+		return
+	}
 	sub := "list"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub = args[0]
@@ -578,9 +615,21 @@ func runSvcCmd(args []string) {
 		runSvcReap(args)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown svc subcommand: %s\n", sub)
-		fmt.Fprintln(os.Stderr, "usage: srcos svc <start|stop|list|reconcile|reap> [options]")
+		printSvcUsage()
 		os.Exit(1)
 	}
+}
+
+func printSvcUsage() {
+	fmt.Fprintln(os.Stderr, "usage: srcos svc <start|stop|list|reconcile|reap> [options]")
+	fmt.Fprintln(os.Stderr, "")
+	fmt.Fprintln(os.Stderr, "  start --tool ID [--user U] [--param k=v]   start a service instance")
+	fmt.Fprintln(os.Stderr, "  stop --tool ID [--user U]                  stop it")
+	fmt.Fprintln(os.Stderr, "  list                                       service instances and routes")
+	fmt.Fprintln(os.Stderr, "  reconcile                                  adopt live instances / settle dead ones")
+	fmt.Fprintln(os.Stderr, "  reap                                       reclaim idle / expired instances")
+	fmt.Fprintln(os.Stderr, "")
+	fmt.Fprintln(os.Stderr, "Each subcommand answers --help with its full options.")
 }
 
 func runSvcStart(args []string) {
@@ -596,6 +645,9 @@ func runSvcStart(args []string) {
 
 	t, root := mustLoadTool(*jf.toolsDir, *jf.configDir, *jf.toolID)
 	user := resolveUser(*jf.user)
+	if err := checkUserExists(*jf.configDir, user); err != nil {
+		fatalf("%v", err)
+	}
 	if *jf.sandbox != "" {
 		t.Sandbox = tool.Sandbox(*jf.sandbox)
 	}
@@ -993,6 +1045,9 @@ func printInstance(i *runtime.Instance) {
 	if i.Error != "" {
 		fmt.Printf("  error     %s\n", i.Error)
 	}
+	if i.BlockedReason != "" {
+		fmt.Printf("  waiting   %s\n", i.BlockedReason)
+	}
 	fmt.Printf("  backend   %s  sandbox=%s  limiter=%s\n", i.Backend, i.Sandbox, i.Limiter)
 	if i.Endpoint != "" {
 		fmt.Printf("  endpoint  %s  route=%s\n", i.Endpoint, i.RoutePath)
@@ -1059,6 +1114,9 @@ func configDirFlag(fs *flag.FlagSet) *string {
 func parseFlagsLoose(fs *flag.FlagSet, args []string, positional *[]string) {
 	for {
 		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				os.Exit(0) // --help is a question, not a mistake
+			}
 			os.Exit(1)
 		}
 		rest := fs.Args()
@@ -1068,6 +1126,13 @@ func parseFlagsLoose(fs *flag.FlagSet, args []string, positional *[]string) {
 		*positional = append(*positional, rest[0])
 		args = rest[1:]
 	}
+}
+
+// wantsHelp reports whether the first argument asks for usage. Dispatchers
+// answer it with their own subcommand list instead of letting a bare --help
+// fall through to the default subcommand's flag parser.
+func wantsHelp(args []string) bool {
+	return len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help")
 }
 
 // kvList collects repeated key=value flags.
@@ -1140,6 +1205,27 @@ func resolveUser(flagValue string) string {
 		fatalf("cannot determine user: pass --user or set $USER")
 	}
 	return u
+}
+
+// checkUserExists rejects work created for an account that is not registered.
+// SRCOS users are virtual (config/users/<name>.yaml), not OS accounts: the
+// queue only drains registered users, so a submission for a phantom user — a
+// typo, or $USER leaking the OS account into the virtual namespace — would
+// otherwise be accepted and then never run, silently. The creation paths
+// (job submit / job run / svc start / flow run) call this; read and stop paths
+// do not, because inspecting or stopping a deleted user's history is legal.
+func checkUserExists(configDir, user string) error {
+	path := config.UserConfigPath(configDir, user)
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("user %q is not a registered SRCOS user (no %s).\n"+
+			"  SRCOS users are virtual accounts in config/users/, not OS accounts.\n"+
+			"  create it: srcos user %s    (or pass --user <registered-name>)", user, path, user)
+	}
+	if _, err := config.LoadUserConfig(path); err != nil {
+		return fmt.Errorf("user %q exists but their config is unreadable (%s): %v\n"+
+			"  the gateway skips unparseable user configs, so work for this user would never run; fix the file first", user, path, err)
+	}
+	return nil
 }
 
 func jobIDMatches(id, needle string) bool {

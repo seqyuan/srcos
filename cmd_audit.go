@@ -20,6 +20,10 @@ import (
 // (who / when / which tool version / what params / allowed or denied), and this
 // command answers "what happened" without grepping a log file.
 func runAuditCmd(args []string) {
+	if wantsHelp(args) {
+		printAuditUsage()
+		return
+	}
 	sub := "tail"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub = args[0]
@@ -42,7 +46,7 @@ func runAuditCmd(args []string) {
 }
 
 func printAuditUsage() {
-	fmt.Fprintln(os.Stderr, "usage: srcos audit <tail|list> [options]")
+	fmt.Fprintln(os.Stderr, "usage: srcos audit <tail|list|prune|verify> [options]")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "  tail [-n 20]             the most recent events, oldest first")
 	fmt.Fprintln(os.Stderr, "  list                     all matching events (filter below)")

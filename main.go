@@ -36,12 +36,20 @@ const usage = `Usage:
   srcos passwd <name>          Reset a user's password
   srcos del <name>             Delete a user account
   srcos 2fa-reset <name>       Disable a user's two-factor authentication
+  srcos tool <cmd>             Inspect the tool contract: list | validate
+  srcos job <cmd>              Submit and inspect tasks: submit | run | list |
+                                status | logs | prune
+  srcos svc <cmd>              Manage service instances: start | stop | list |
+                                reconcile | reap
+  srcos grant <cmd>            Authorization policy (default-deny): list | show |
+                                set | rm | group | admin | allow | deny
   srcos token <cmd>            Manage agent tokens (program credentials for the
                                 agent / MCP surface): create | list | revoke
-  srcos flow <cmd>             Inspect flows (the orchestration contract):
-                                list | validate
+  srcos flow <cmd>             Orchestrate registered tools as a DAG: list |
+                                validate | run | resume | status | cancel
   srcos audit <cmd>            Read the structured audit stream (who did what,
-                                which tool version, what params): tail | list
+                                which tool version, what params): tail | list |
+                                prune | verify
   srcos image <cmd>            Pre-warm container images for sandbox: apptainer
                                 tools: pull | list
   srcos sso [options]          Show or configure lightweight SSO (identity
@@ -49,6 +57,8 @@ const usage = `Usage:
   srcos doctor [options]       Check this deployment offline: config/data
                                 writability, claim flock support, tools/flows,
                                 storages and environments
+
+Each subcommand answers --help with its own options, e.g. srcos job submit --help.
 
 Options:
   -d, --config-dir <dir>  Config directory (default: <program dir>/config)
@@ -100,8 +110,10 @@ state.yaml; to disable, delete the tls_cert/tls_key lines and restart.
 Agent tokens (srcos token ...) are bearer credentials for programs: an agent or
 MCP client cannot hold a browser session cookie. Only the token's SHA-256 hash
 is stored in config/agent-tokens.yaml; the plaintext is shown once at creation.
-A token acts as its user (Grant still applies) and carries "read" scope only —
-the write surface is the second phase of ADR-019.
+A token acts as its user (Grant still applies) and carries "read" scope by
+default; "submit" additionally allows running tools, narrowed by an optional
+per-tool allowlist. Configuration (grants, tokens, service cards) stays
+browser-session-only.
 
 Run in the foreground (Ctrl+C to stop). For a persistent session, run it in
 tmux/screen or with nohup:
@@ -115,7 +127,7 @@ Manage services via the web dashboard at http://host:port/
 `
 
 func printUsage() {
-	fmt.Printf("SRCOS %s - Multi-service authenticated reverse proxy hub\n\n%s", version, usage)
+	fmt.Printf("SRCOS %s - tool runtime platform (multi-user gateway + tool execution)\n\n%s", version, usage)
 }
 
 func main() {
@@ -124,12 +136,8 @@ func main() {
 
 	args := os.Args[1:]
 
-	// Parse for help / version flags
+	// -V/--version is answered anywhere on the line.
 	for _, a := range args {
-		if a == "-h" || a == "--help" {
-			printUsage()
-			return
-		}
 		if a == "-V" || a == "--version" {
 			fmt.Printf("SRCOS %s\n", version)
 			return
@@ -141,6 +149,25 @@ func main() {
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		cmd = args[0]
 		args = args[1:]
+	}
+
+	if cmd == "help" {
+		printUsage()
+		return
+	}
+
+	// Commands with their own flag sets answer -h/--help with their own usage
+	// (srcos job submit --help must not print the gateway's help). Only the
+	// shared-parser commands fall back to the top-level help here.
+	switch cmd {
+	case "tool", "job", "svc", "grant", "token", "flow", "audit", "image":
+	default:
+		for _, a := range args {
+			if a == "-h" || a == "--help" {
+				printUsage()
+				return
+			}
+		}
 	}
 
 	// user/passwd/del/2fa-reset take a positional username.

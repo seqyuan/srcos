@@ -18,6 +18,10 @@ import (
 // The file stores SHA-256 hashes only — the plaintext is printed once, by
 // `create`, and is not recoverable afterwards.
 func runTokenCmd(args []string) {
+	if wantsHelp(args) {
+		printTokenUsage()
+		return
+	}
 	sub := "list"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub = args[0]

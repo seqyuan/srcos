@@ -18,6 +18,10 @@ import (
 // a compute node. This command does that once, up front, using the same runtime
 // the sandbox will use (apptainer, falling back to singularity).
 func runImageCmd(args []string) {
+	if wantsHelp(args) {
+		printImageUsage()
+		return
+	}
 	sub := "list"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub = args[0]

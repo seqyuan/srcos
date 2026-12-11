@@ -15,6 +15,10 @@ import (
 // atomically: the gateway watches it, so a partial write would either deny
 // everything or expose everything for as long as it took to notice.
 func runGrantCmd(args []string) {
+	if wantsHelp(args) {
+		printGrantUsage()
+		return
+	}
 	sub := "list"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub = args[0]

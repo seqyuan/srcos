@@ -172,8 +172,13 @@ func (q *Queue) Tick(ctx context.Context) int {
 			// otherwise sit claimed with no owner.
 			reservation, aerr := q.ctrl.admit(user, t, loaded.Job, runtime.InstanceID(user, t.ID, loaded.ID))
 			if aerr != nil {
+				// Quota backpressure, or a grant revoked between the scan and
+				// the claim: leave the job queued, but record why it waits so
+				// /tasks and `job status` explain it instead of showing a
+				// silent pending.
+				q.annotateBlocked(user, t, loaded, aerr.Error())
 				q.release(user, toolID)
-				continue // quota backpressure: leave it queued for the next tick
+				continue
 			}
 			claimPath, legacyPath := job.ClaimPair(q.ctrl.opts.ConfigDir, user, t.ID, loaded.ID, loaded.Dir)
 			lease, err := job.Claim(claimPath, legacyPath, job.LegacyClaimMaxAge(t, loaded.Job))
@@ -233,9 +238,9 @@ func (q *Queue) nextJob(user, toolID string) (*job.Loaded, *tool.Tool, bool) {
 		// are started with `srcos svc start`, not queued.
 		return nil, nil, false
 	}
-	if !q.ctrl.granted(user, t.ID) {
-		q.noteOnce(user, toolID, "user %s is not authorized for tool %s; its queued submissions are left alone", user, t.ID)
-		return nil, nil, false
+	granted := q.ctrl.granted(user, t.ID)
+	if !granted {
+		q.noteOnce(user, toolID, "user %s is not authorized for tool %s; its queued submissions wait (each instance record says why)", user, t.ID)
 	}
 
 	jobsDir := config.JobsDir(q.ctrl.opts.ConfigDir, user, toolID)
@@ -277,6 +282,13 @@ func (q *Queue) nextJob(user, toolID string) (*job.Loaded, *tool.Tool, bool) {
 		default:
 			continue
 		}
+		if !granted {
+			// A missing/revoked grant is not a verdict: the job stays pending
+			// and runs once an admin grants the tool. Record the reason so the
+			// wait is visible rather than a silent pending.
+			q.annotateBlocked(user, t, loaded, fmt.Sprintf("not granted: user %s is not authorized for tool %s; it runs once an admin grants it", user, t.ID))
+			continue
+		}
 		if err := job.Validate(loaded.Job, t); err != nil {
 			// A submission that cannot pass the tool's own contract will never
 			// run; record why (visible in the UI) instead of retrying it
@@ -293,6 +305,49 @@ func (q *Queue) nextJob(user, toolID string) (*job.Loaded, *tool.Tool, bool) {
 		return loaded, t, true
 	}
 	return nil, nil, false
+}
+
+// annotateBlocked explains on the instance record why a queued submission is
+// not running (yet). The job stays pending — the condition may clear (a grant
+// is added, quota frees up) and the queue starts it then; the runner's fresh
+// record drops the annotation. Only pending records are touched, and only
+// when the reason changes, so a blocked queue does not rewrite records every
+// tick. A CLI submission has no record until something writes one; this
+// creates the pending record so the wait is addressable at all.
+func (q *Queue) annotateBlocked(user string, t *tool.Tool, loaded *job.Loaded, reason string) {
+	instID := runtime.InstanceID(user, t.ID, loaded.ID)
+	path := runtime.InstancePath(q.ctrl.opts.ConfigDir, instID)
+	paths := runtime.PathsFor(q.ctrl.opts.ConfigDir, user, t.ID, loaded.ID)
+	_, _, err := runtime.UpdateInstance(path, func(cur *runtime.Instance) error {
+		if cur.State != "" && cur.State != runtime.StatePending {
+			return runtime.ErrInstanceChanged // live run or history: not ours to annotate
+		}
+		if cur.State == runtime.StatePending && cur.BlockedReason == reason {
+			return runtime.ErrInstanceChanged // already explained; no write amplification
+		}
+		if cur.State == "" {
+			*cur = runtime.Instance{
+				ID:        instID,
+				User:      user,
+				Tool:      t.ID,
+				Kind:      string(t.Kind),
+				JobName:   loaded.Job.Name,
+				State:     runtime.StatePending,
+				Backend:   string(t.Backend),
+				Sandbox:   string(t.Sandbox),
+				LogPath:   paths.LogPath,
+				WorkDir:   paths.JobDir,
+				Outputs:   loaded.Job.Outputs,
+				Tags:      loaded.Job.Tags,
+				StartedAt: time.Now().UTC(),
+			}
+		}
+		cur.BlockedReason = reason
+		return nil
+	})
+	if err != nil {
+		q.log("[srcos] task queue: could not annotate %s: %v", instID, err)
+	}
 }
 
 // submissionTime is the job's submission instant, falling back to the directory

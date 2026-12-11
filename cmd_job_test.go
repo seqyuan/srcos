@@ -1,10 +1,45 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/seqyuan/srcos/internal/runtime"
 )
+
+// The creation paths must reject phantom users: the queue only drains
+// registered accounts, so accepting work for one would be a silent dead end.
+func TestCheckUserExists(t *testing.T) {
+	dir := t.TempDir()
+	usersDir := filepath.Join(dir, "users")
+	if err := os.MkdirAll(usersDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := "auth:\n  password_hash: \"" + strings.Repeat("1", 64) + "\"\nservices: []\n"
+	if err := os.WriteFile(filepath.Join(usersDir, "alice.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := checkUserExists(dir, "alice"); err != nil {
+		t.Fatalf("registered user rejected: %v", err)
+	}
+	err := checkUserExists(dir, "ghost")
+	if err == nil {
+		t.Fatal("phantom user accepted; the queue would never drain its work")
+	}
+	if !strings.Contains(err.Error(), "srcos user ghost") {
+		t.Fatalf("error must point at the fix, got: %v", err)
+	}
+	// An unreadable config is the same dead end: the registry skips it.
+	if err := os.WriteFile(filepath.Join(usersDir, "broken.yaml"), []byte("auth: ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkUserExists(dir, "broken"); err == nil {
+		t.Fatal("unreadable user config accepted")
+	}
+}
 
 func listFixture() []*runtime.Instance {
 	return []*runtime.Instance{

@@ -78,6 +78,12 @@ type Instance struct {
 	ExitCode int    `yaml:"exit_code"`
 	Error    string `yaml:"error,omitempty"`
 
+	// BlockedReason explains why a *pending* submission is not running yet
+	// (no grant, quota full). It is queue visibility, not a verdict: the job
+	// stays pending and runs once the condition clears, and the runner's fresh
+	// record drops the field. Terminal records never carry it.
+	BlockedReason string `yaml:"blocked_reason,omitempty"`
+
 	// ToolDigest is the content hash of the tool package at the moment this
 	// instance was prepared. `version` is a string someone wrote; this is what
 	// makes "which code ran" answerable when the files changed without the

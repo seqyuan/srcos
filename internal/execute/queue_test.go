@@ -121,19 +121,73 @@ func TestQueueLeavesUngrantedWorkAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := newFixture(t, policy)
-	id, _ := submitRaw(t, f, "alice", "demo", "revoked")
+	id, dir := submitRaw(t, f, "alice", "demo", "revoked")
 
 	if n := f.drain(t); n != 0 {
 		t.Fatalf("queue started %d runs of an unauthorized tool", n)
 	}
-	// The submission is untouched, so granting the tool later runs it.
-	if _, err := os.Stat(runtime.InstancePath(f.configDir, runtime.InstanceID("alice", "demo", id))); !os.IsNotExist(err) {
-		t.Fatalf("an unauthorized submission must not get a record (%v)", err)
+	// The submission waits — and its record explains why, instead of a silent
+	// pending. It must not be claimed or started.
+	rec := waitInstance(t, f.configDir, runtime.InstanceID("alice", "demo", id), runtime.StatePending)
+	if !strings.Contains(rec.BlockedReason, "not authorized") {
+		t.Fatalf("a waiting submission must say why it waits: %+v", rec)
 	}
-	claimPath, legacyPath := job.ClaimPair(f.configDir, "alice", "demo", id,
-		filepath.Join(f.configDir, "..", "data", "ws", "alice", "demo", "jobs", id))
+	claimPath, legacyPath := job.ClaimPair(f.configDir, "alice", "demo", id, dir)
 	if job.Claimed(claimPath, legacyPath, time.Hour) {
 		t.Error("an unauthorized submission must not be claimed")
+	}
+	// The annotation is visibility, not a verdict: granting the tool later
+	// runs the same submission, and the runner's record drops the reason.
+	f.Controller.opts.Grants = allowAll(t)
+	if n := f.drain(t); n != 1 {
+		t.Fatalf("queue started %d runs after the grant, want 1", n)
+	}
+	waitInstance(t, f.configDir, runtime.InstanceID("alice", "demo", id), runtime.StateRunning)
+	f.releaseAndSettle(t)
+	rec = waitInstance(t, f.configDir, runtime.InstanceID("alice", "demo", id), runtime.StateSucceeded)
+	if rec.BlockedReason != "" {
+		t.Fatalf("the finished record must drop the annotation: %+v", rec)
+	}
+}
+
+// Quota backpressure is temporary, but the wait must still be explainable:
+// the pending record carries the quota message, and the run that follows
+// clears it.
+func TestQueueAnnotatesQuotaBackpressure(t *testing.T) {
+	policy, err := grant.New(nil, nil, []grant.Grant{{Tool: "demo", Public: true, Quota: grant.Quota{MaxInstances: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t, policy)
+	// Occupy the only slot with a live instance record.
+	occupant := &runtime.Instance{
+		ID: "alice-demo-occupant", User: "alice", Tool: "demo", Kind: "task",
+		State: runtime.StateRunning, StartedAt: time.Now().UTC(),
+	}
+	if err := runtime.SaveInstance(runtime.InstancePath(f.configDir, occupant.ID), occupant); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := submitRaw(t, f, "alice", "demo", "blocked")
+
+	if n := f.drain(t); n != 0 {
+		t.Fatalf("queue started %d runs past the instance quota", n)
+	}
+	rec := waitInstance(t, f.configDir, runtime.InstanceID("alice", "demo", id), runtime.StatePending)
+	if !strings.Contains(rec.BlockedReason, "quota") {
+		t.Fatalf("a quota-blocked submission must say so: %+v", rec)
+	}
+	// Free the slot: the same submission runs and the annotation is gone.
+	if err := os.Remove(runtime.InstancePath(f.configDir, occupant.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.drain(t); n != 1 {
+		t.Fatalf("queue started %d runs after the quota freed, want 1", n)
+	}
+	waitInstance(t, f.configDir, runtime.InstanceID("alice", "demo", id), runtime.StateRunning)
+	f.releaseAndSettle(t)
+	rec = waitInstance(t, f.configDir, runtime.InstanceID("alice", "demo", id), runtime.StateSucceeded)
+	if rec.BlockedReason != "" {
+		t.Fatalf("the finished record must drop the annotation: %+v", rec)
 	}
 }
 

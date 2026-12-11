@@ -179,6 +179,9 @@ func TaskPage(siteTitle string, view inspect.InstanceView, artifacts []inspect.A
 	if view.Error != "" {
 		rows = append(rows, [2]string{"错误", view.Error})
 	}
+	if view.BlockedReason != "" && !stateFinished(view.State) {
+		rows = append(rows, [2]string{"等待原因", view.BlockedReason})
+	}
 	b.WriteString(`<div class="tk-card tk-meta"><dl>`)
 	for _, r := range rows {
 		b.WriteString(`<dt>` + esc(r[0]) + `</dt><dd>` + esc(r[1]) + `</dd>`)

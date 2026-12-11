@@ -34,42 +34,46 @@ const (
 // serve this shape, so an agent reading a job list and a browser reading
 // /api/jobs cannot disagree about a field's name.
 type InstanceView struct {
-	ID        string            `json:"id"`
-	Tool      string            `json:"tool"`
-	Kind      string            `json:"kind"`
-	Name      string            `json:"name"`
-	State     string            `json:"state"`
-	ExitCode  int               `json:"exitCode"`
-	Error     string            `json:"error,omitempty"`
-	Endpoint  string            `json:"endpoint,omitempty"`
-	RoutePath string            `json:"routePath,omitempty"`
-	Backend   string            `json:"backend"`
-	Sandbox   string            `json:"sandbox"`
-	Limiter   string            `json:"limiter,omitempty"`
-	Duration  string            `json:"duration,omitempty"`
-	StartedAt string            `json:"startedAt,omitempty"`
-	EndedAt   string            `json:"endedAt,omitempty"`
-	Outputs   []string          `json:"outputs,omitempty"`
-	Tags      map[string]string `json:"tags,omitempty"`
+	ID       string `json:"id"`
+	Tool     string `json:"tool"`
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+	State    string `json:"state"`
+	ExitCode int    `json:"exitCode"`
+	Error    string `json:"error,omitempty"`
+	// BlockedReason: why a pending submission waits (grant/quota). See
+	// runtime.Instance.BlockedReason.
+	BlockedReason string            `json:"blockedReason,omitempty"`
+	Endpoint      string            `json:"endpoint,omitempty"`
+	RoutePath     string            `json:"routePath,omitempty"`
+	Backend       string            `json:"backend"`
+	Sandbox       string            `json:"sandbox"`
+	Limiter       string            `json:"limiter,omitempty"`
+	Duration      string            `json:"duration,omitempty"`
+	StartedAt     string            `json:"startedAt,omitempty"`
+	EndedAt       string            `json:"endedAt,omitempty"`
+	Outputs       []string          `json:"outputs,omitempty"`
+	Tags          map[string]string `json:"tags,omitempty"`
 }
 
 func viewFromInstance(i *runtime.Instance) InstanceView {
 	v := InstanceView{
-		ID:        i.ID,
-		Tool:      i.Tool,
-		Kind:      i.Kind,
-		Name:      i.JobName,
-		State:     string(i.State),
-		ExitCode:  i.ExitCode,
-		Error:     i.Error,
-		Endpoint:  i.Endpoint,
-		RoutePath: i.RoutePath,
-		Backend:   i.Backend,
-		Sandbox:   i.Sandbox,
-		Limiter:   i.Limiter,
-		Duration:  i.Duration,
-		Outputs:   i.Outputs,
-		Tags:      i.Tags,
+		ID:            i.ID,
+		Tool:          i.Tool,
+		Kind:          i.Kind,
+		Name:          i.JobName,
+		State:         string(i.State),
+		ExitCode:      i.ExitCode,
+		Error:         i.Error,
+		BlockedReason: i.BlockedReason,
+		Endpoint:      i.Endpoint,
+		RoutePath:     i.RoutePath,
+		Backend:       i.Backend,
+		Sandbox:       i.Sandbox,
+		Limiter:       i.Limiter,
+		Duration:      i.Duration,
+		Outputs:       i.Outputs,
+		Tags:          i.Tags,
 	}
 	if !i.StartedAt.IsZero() {
 		v.StartedAt = i.StartedAt.Format(time.RFC3339)

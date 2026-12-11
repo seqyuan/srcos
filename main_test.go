@@ -6,6 +6,35 @@ import (
 	"testing"
 )
 
+// The top-level help is the operator's first map of the CLI: every dispatchable
+// subcommand must appear in it. This pins the review finding where tool/job/
+// svc/grant existed but were invisible in --help.
+func TestUsageListsEverySubcommand(t *testing.T) {
+	for _, cmd := range []string{"serve", "user", "passwd", "del", "2fa-reset", "tool", "job", "svc", "grant", "token", "flow", "audit", "image", "sso", "doctor"} {
+		if !strings.Contains(usage, "srcos "+cmd) {
+			t.Errorf("usage does not mention srcos %s", cmd)
+		}
+	}
+	for _, sub := range []string{"run", "resume", "cancel"} {
+		if !strings.Contains(usage, sub) {
+			t.Errorf("usage does not mention flow %s", sub)
+		}
+	}
+}
+
+func TestWantsHelp(t *testing.T) {
+	for _, args := range [][]string{{"-h"}, {"--help"}, {"help"}, {"--help", "--user", "x"}} {
+		if !wantsHelp(args) {
+			t.Errorf("wantsHelp(%v) = false", args)
+		}
+	}
+	for _, args := range [][]string{nil, {"submit"}, {"--user", "--help"}} {
+		if wantsHelp(args) {
+			t.Errorf("wantsHelp(%v) = true", args)
+		}
+	}
+}
+
 // TestParseFlagsLooseInterleaves pins the fix for a bug that made the CLI lie:
 // Go's flag package stops at the first non-flag argument, so
 // `srcos grant group bio --user alice` silently ignored --user and then

@@ -21,6 +21,10 @@ import (
 // nodes reference. Running a flow (the DAG scheduler) is Phase 4's next slice,
 // and `flow validate` is what makes it safe to write one before it exists.
 func runFlowCmd(args []string) {
+	if wantsHelp(args) {
+		printFlowUsage()
+		return
+	}
 	sub := "list"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub = args[0]
@@ -47,18 +51,7 @@ func runFlowCmd(args []string) {
 	flowsDir := fs.String("flows-dir", "", "flow package root (default <program dir>/srcos-flows)")
 	toolsDir := fs.String("tools-dir", "", "tool package root (default <program dir>/srcos-tools)")
 	var positional []string
-	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: srcos flow <list|validate|run|resume|status> [options] [flow-id]")
-		fmt.Fprintln(os.Stderr, "")
-		fmt.Fprintln(os.Stderr, "  list                     list flows (nodes, layers, sample columns)")
-		fmt.Fprintln(os.Stderr, "  validate [flow-id]       check the graph, the wiring and the tools it references")
-		fmt.Fprintln(os.Stderr, "  run <flow-id> --samples <file> [--param k=v] [--dry-run]")
-		fmt.Fprintln(os.Stderr, "  resume <run-id>          continue a run (skips signed/succeeded nodes)")
-		fmt.Fprintln(os.Stderr, "  status [run-id]          show this user's flow runs")
-		fmt.Fprintln(os.Stderr, "  cancel <run-id>          stop scheduling and stop the jobs in flight")
-		fmt.Fprintln(os.Stderr, "")
-		fmt.Fprintln(os.Stderr, "Contract: docs/flow-spec.md")
-	}
+	fs.Usage = printFlowUsage
 	parseFlagsLoose(fs, args, &positional)
 
 	flowsRoot := resolveFlowsDir(*flowsDir, *configDir)
@@ -114,9 +107,22 @@ func runFlowCmd(args []string) {
 
 	default:
 		fmt.Fprintf(os.Stderr, "unknown flow subcommand: %s\n", sub)
-		fmt.Fprintln(os.Stderr, "usage: srcos flow <list|validate> [options] [flow-id]")
+		printFlowUsage()
 		os.Exit(1)
 	}
+}
+
+func printFlowUsage() {
+	fmt.Fprintln(os.Stderr, "usage: srcos flow <list|validate|run|resume|status|cancel> [options] [flow-id]")
+	fmt.Fprintln(os.Stderr, "")
+	fmt.Fprintln(os.Stderr, "  list                     list flows (nodes, layers, sample columns)")
+	fmt.Fprintln(os.Stderr, "  validate [flow-id]       check the graph, the wiring and the tools it references")
+	fmt.Fprintln(os.Stderr, "  run <flow-id> --samples <file> [--param k=v] [--dry-run]")
+	fmt.Fprintln(os.Stderr, "  resume <run-id>          continue a run (skips signed/succeeded nodes)")
+	fmt.Fprintln(os.Stderr, "  status [run-id]          show this user's flow runs")
+	fmt.Fprintln(os.Stderr, "  cancel <run-id>          stop scheduling and stop the jobs in flight")
+	fmt.Fprintln(os.Stderr, "")
+	fmt.Fprintln(os.Stderr, "Each subcommand answers --help with its full options. Contract: docs/flow-spec.md")
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -158,6 +164,9 @@ func buildFlowRunner(a *flowRunnerArgs) (*flowrun.Runner, string, string) {
 	flowsRoot := resolveFlowsDir(*a.flowsDir, *a.configDir)
 	toolsRoot := resolveToolsDir(*a.toolsDir, *a.configDir)
 	user := resolveUser(*a.user)
+	if err := checkUserExists(*a.configDir, user); err != nil {
+		fatalf("%v", err)
+	}
 	runner, _, err := buildRunner(*a.configDir, toolsRoot, user, nil)
 	if err != nil {
 		fatalf("%v", err)

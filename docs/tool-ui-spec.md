@@ -159,7 +159,9 @@ pending ──▶ running ──▶ succeeded   (退出码 0)
                     └─▶ stopped     (被取消)
 ```
 
-- `pending`：已提交，队列尚未认领（网关不在时也可能一直等）。
+- `pending`：已提交，队列尚未认领（网关不在时也可能一直等）。若被授权/配额拦下，
+  `blockedReason` 会写明原因（如 `not granted: …` / `instance quota reached: …`）；
+  条件解除后同一个提交自动开跑，该字段随之消失。页面应把它展示给等待者，而不是只显示「排队中」。
 - `running`：进程已启动。
 - 终态集合：`succeeded | failed | stopped`。轮询到这里就停。
 - `submitted`：**只有**声明了 `completion.doneWhen` 的 task 才会出现（退出 0 代表「已提交」，
@@ -167,7 +169,7 @@ pending ──▶ running ──▶ succeeded   (退出码 0)
 - service 另有 `starting` / `idle` / `stopping`；task UI 不关心。
 
 失败原因在 `error`，进程退出码在 `exitCode`。工具非零退出是 **`state: failed`（HTTP 仍是 200）**，
-不是 HTTP 错误。
+不是 HTTP 错误。`blockedReason` 与 `error` 不同：它不是终态判决，只是「为什么还在等」。
 
 ---
 
