@@ -86,7 +86,7 @@ Authorization: Bearer <token>       # 仅服务端页面
 |---|---|---|
 | `tool` | ✅ | **task 工具**的 id。service 不能用 `/api/jobs` 提交（是 `400`），服务要 `/api/tools/<id>/start` |
 | `params` | — | 键必须匹配该工具 `interface.inputs[].name`；未声明的键、缺失的必填、越界数值都 `400` |
-| `outputs` | — | **沙箱绝对路径**（如 `/workspace/out`），必须落在可写挂载上；不支持模板 |
+| `outputs` | — | **沙箱绝对路径**，与 `interface.outputs` 按位置对应（数量不等 `400`）；**省略时平台补默认值** `/workspace/out/<name>`（ADR-032）；必须落在可写挂载上，不支持模板 |
 | `resources` | — | 只能降不能升（工具上限 × Grant 配额） |
 | `tags` | — | 键值对，用于列表筛选；不要放凭据 |
 | `idempotencyKey` | — | 见 §2.3 |
@@ -234,7 +234,7 @@ GET /api/jobs/<id>/artifacts
 }
 ```
 
-- 只列**提交时 `outputs` 声明的**路径，不做目录遍历。
+- 只列**有效 outputs**（提交显式声明的，或平台按 interface 补的默认值，ADR-032），不做目录遍历。
 - 解析走实例自己的挂载表；`exists:false` 时会带 `note`（`missing` / `unresolvable` /
   `escapes its mount (symlink)` 等）。**不要**把 `note` 当成可展示的正文。
 - 有 `addr` 时，把它交给平台的 viewer：

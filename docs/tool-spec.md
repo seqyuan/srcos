@@ -247,6 +247,18 @@ home:
 | `label` / `description` | — | 同上 |
 | `provides` | — | 该输出目录下**保证产出**的文件名列表；仅对 `type: directory` 合法。流程节点成功后 `flowrun` 会检查这些文件，缺失则节点失败 |
 
+**产物路径是平台契约（ADR-032）**：
+
+- 每个声明的输出注入 `SRCOS_OUTPUT_<NAME>`（`name` 大写、`-`→`_`，与 `SRCOS_PARAM_*` 同规则）。
+  **`work.sh` 写产物只用这个变量**，不要硬编码 `/workspace/out`：同一份脚本在直跑、
+  流程、自带 UI 三个上下文才都对。
+- 提交未声明 `outputs` 时，平台按声明生成默认路径 `/workspace/out/<name>`（兜底表单
+  因此第一次就有产物）；显式声明的 `outputs[i]` 与 `interface.outputs[i]` **按位置对应**，
+  数量不等在提交期拒绝。流程里平台把显式路径传成 `/flow/runs/<run>/nodes/<node>/<sample>/<name>`，
+  同一个变量指向流程路径，`provides` 与下游接线不变。
+- 输出名经映射后不得碰撞（`foo-bar` 与 `foo_bar` 会撞成同一个变量），注册期拒绝。
+- 沙箱内变量值是契约路径；`sandbox: none`（降级）时是宿主路径，与 `SRCOS_WORKSPACE` 同规则。
+
 ### 2.4 注册与引用（不做版本控制）
 
 SRCOS 只负责把 id 指向一个工具目录 + 启动声明，以及运行时按引用执行。工具的版本/内容
@@ -322,14 +334,15 @@ SRCOS 扫描它、发现任务，没有提交守护进程、没有消息中间�
 | `command` | — | 默认 `["bash", "work.sh"]`。**不要用 `sh -c` 包字符串** |
 | `params` | — | 键必须匹配 `interface.inputs[].name`；SRCOS 会**校验**并拒绝未声明的键 |
 | `resources` | — | 覆盖 `tool.yaml` 的默认值，**只能降不能升**（超出 `Grant` 配额直接拒绝） |
-| `outputs` | — | 沙箱绝对路径列表，登记为产物供预览/连线 |
+| `outputs` | — | 沙箱绝对路径列表，与 `interface.outputs` **按位置对应**；省略时平台补默认值 `/workspace/out/<name>`（ADR-032） |
 | `tags` | — | 键值对，用于任务列表筛选（如按 sample） |
 | `doneWhen` | — | 覆盖 `tool.yaml` 的完成判定（§7.3） |
 
-`outputs` 目前是**字面沙箱路径**，不支持 `${SRCOS_TASK_ID}` 之类的模板。它必须落在
+`outputs` 是**字面沙箱路径**，不支持 `${SRCOS_TASK_ID}` 之类的模板。它必须落在
 实例可写的挂载上（`/workspace`、虚拟 home、`/flow` 或 `rw` storage），否则在启动前被拒绝。
-需要"每任务一个产物目录"时，把它做成子目录（如产物写到 `/workspace/out/${SRCOS_TASK_ID}/`，
-`outputs` 仍声明父目录 `/workspace/out`）—— 见 §4.3 关于幂等粒度的说明。
+工具声明了 `interface.outputs` 时，显式列表必须**每个声明输出恰好一条路径**（数量不等拒绝）；
+不写则平台补默认值。需要"每任务一个产物子目录"时，在脚本里用
+`"${SRCOS_OUTPUT_OUTS}/${SRCOS_TASK_ID}"` 做子目录，幂等标记按任务区分 —— 见 §4.2.1。
 
 **不提供的字段（有意为之）**：
 
@@ -414,6 +427,7 @@ CLI 内部等价于往 `$SRCOS_JOB_DIR/<job-name>/` 写同一份 `job.json`，�
 | `SRCOS_API` | 如 `http://127.0.0.1:30152/api` | **SRCOS 自己的 REST 基址**，供工具 UI / 托管 agent 回调平台；**本机无已知网关时不注入**（工具应能区分「没网关」与「调用失败」） |
 | `SRCOS_AGENT_TOKEN_FILE` | `/run/srcos/agent-token`（降级模式为宿主路径） | 本实例的托管 agent 凭据文件；仅 `agent:` 服务注入，内容不是秘密本身 |
 | `SRCOS_PARAM_<NAME>` | 参数值 | `name` 大写、`-`→`_`。如 `sample_id` → `SRCOS_PARAM_SAMPLE_ID` |
+| `SRCOS_OUTPUT_<NAME>` | 该输出的有效路径 | 每个 `interface.outputs` 一个（ADR-032）：显式声明优先，否则默认 `/workspace/out/<name>`；流程里是 `/flow/.../<name>`。降级模式为宿主路径 |
 | `TMPDIR` | `/tmp` | 沙箱内 tmpfs |
 | `PATH` | 见下 | 含 `/opt/srcos/bin`，供工具自带的二进制 |
 
@@ -455,8 +469,8 @@ SAMPLE_ID="${SRCOS_PARAM_SAMPLE_ID:?sample_id is required}"
 FASTQ_DIR="${SRCOS_PARAM_FASTQ_DIR:?fastq_dir is required}"
 REF="${SRCOS_PARAM_REF:?ref is required}"
 
-OUT="${SRCOS_WORKSPACE}/out/${SAMPLE_ID}"
-SIGN="${OUT}/.sign"
+OUT="${SRCOS_OUTPUT_OUTS:?SRCOS_OUTPUT_OUTS not injected — 声明了 outputs 的工具必有此变量}"
+SIGN="${OUT}/.sign.${SRCOS_TASK_ID:-manual}"
 
 # ── 2. 幂等检查（规范 #1）────────────────────────────────
 if [[ -f "${SIGN}" ]]; then
@@ -472,8 +486,10 @@ cellranger count \
   --id="${SAMPLE_ID}" \
   --transcriptome="${REF}" \
   --fastqs="${FASTQ_DIR}" \
-  --localcores="${SRCOS_CPU:-8}" \
-  --localmem="${SRCOS_MEM_GB:-32}"
+  --localcores=8 \
+  --localmem=32
+# 注：平台不注入 SRCOS_CPU / SRCOS_MEM_GB。并行度要么与 resources 声明一致地写死，
+# 要么做成 interface.inputs 参数（$SRCOS_PARAM_*）由提交方控制。
 
 # ── 4. 只写 /workspace（规范 #3）─────────────────────────
 mv "${SAMPLE_ID}"/* "${OUT}/"
@@ -493,17 +509,18 @@ echo "[done] ${SAMPLE_ID}"
 **幂等的单位是「一次任务」**：
 
 ```bash
-# ✅ 正确：按任务分派产物目录与标记
-OUT="${SRCOS_WORKSPACE}/out/${SRCOS_TASK_ID}"
-SIGN="${OUT}/.sign"
+# ✅ 正确：产物目录来自平台契约（ADR-032），标记按任务区分
+OUT="${SRCOS_OUTPUT_OUTS}"
+SIGN="${OUT}/.sign.${SRCOS_TASK_ID:-manual}"
 
 # ❌ 错误：工具级标记 —— 不同参数的任务会互相误判
-# OUT="${SRCOS_WORKSPACE}/out"
+# OUT="${SRCOS_OUTPUT_OUTS}"
 # SIGN="${OUT}/.sign"
 ```
 
-同一个任务重跑会命中自己的标记（正确跳过）；新任务则得到全新的目录。
+同一个任务重跑会命中自己的标记（正确跳过）；新任务则有自己的标记。
 注意 `SRCOS_TASK_ID` 在**同一次任务**下是稳定的（等于任务目录名），所以重跑语义正确。
+流程里每个样本有自己的输出目录，标记天然不互踩。
 
 ### 4.3 样本级并行归工具自己
 
@@ -743,6 +760,7 @@ completion:
 |---|---|---|---|
 | `/workspace` | 本工具专属目录（跨任务持久） | rw | **内建** |
 | `/home/<user>` | 虚拟 home（跨工具持久） | rw | **内建** |
+| `/flow` | 本用户的流程运行目录（`runs/<run>/nodes/...`） | rw | **内建**（每用户一个） |
 | `/tmp` | tmpfs（任务结束即丢） | rw | **内建** |
 | `/opt/conda`、`/ref/GRCh38`… | `ro_mounts` 声明 | ro | **环境挂载** |
 | `/data/share`、`/data/project`… | `requires_storages` 对应 | ro/rw | **数据 storage** |

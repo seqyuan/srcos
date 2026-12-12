@@ -941,6 +941,36 @@ SRCOS 注册用户的运行时视图全部由 SRCOS 构造：
 
 ---
 
+### ADR-032：产物路径是平台契约 —— `SRCOS_OUTPUT_<NAME>` + 默认位置 + 位置对应
+
+- **背景**：两种 app 模式评审（`docs/plans/2026-12-13-two-app-modes-review-remediation.md`）
+  发现产物路径没有契约：流程推导 `/flow/runs/<run>/nodes/<node>/<sample>/<输出名>`，
+  官方 `work.sh` 模板写 `${SRCOS_WORKSPACE}/out/...`，兜底表单根本不发 outputs。
+  同一份 `work.sh` 在直跑与流程里需要两套路径逻辑；兜底表单永远没有产物。
+- **决策**（方案 D1=A）：
+  1. **位置对应**：任务工具的 `job.outputs[i]` 对应 `interface.outputs[i]`（把流程
+     已有的隐含规则写实）。声明了 `interface.outputs` 的工具，提交非空 outputs 且
+     数量不等 → 提交期拒绝；工具没有 `interface.outputs` 时保持"任意声明路径"旧语义。
+  2. **默认位置**：提交未声明 outputs 时，平台按 interface 生成 `/workspace/out/<name>`。
+     兜底表单第一次有产物；表单本身不需要改。
+  3. **环境变量**：每个输出注入 `SRCOS_OUTPUT_<NAME>`（name 大写、`-`→`_`，与
+     `SRCOS_PARAM_*` 同规则）。沙箱内值是契约路径；降级模式（无命名空间）解析成
+     宿主路径，与 `SRCOS_WORKSPACE` 同一做法。输出名经映射后不得碰撞（`foo-bar` 与
+     `foo_bar` 会撞成同一个变量），注册期拒绝。
+  4. **权威值**：运行时统一用 `job.EffectiveOutputs(j, t)`（显式优先，否则补默认）；
+     `ValidateOutputMounts`、实例记录的 `Outputs`、`reportOutputs` 与环境注入都用它。
+     提交层（HTTP/CLI）写 `job.json` 前补默认值，让投递目录自描述；运行期仍兜底
+     （旧投递、脚本作业）。实例记录仍是展示与重跑的权威（ADR-030 不变）。
+- **同一份 work.sh 三个上下文都对**：直跑写 `$SRCOS_OUTPUT_OUTS`（默认
+  `/workspace/out/outs`）；流程里平台把显式 outputs 传成 `/flow/.../<输出名>`，同一个
+  变量指向流程路径，`provides` 与下游接线不变；工具自带 UI 显式传 outputs 也合法。
+- **不做**：不用 `filepath.Base` 猜名字放宽对应（那会制造第二个真相）；不解释产物
+  内容（平台只登记与预览）；不给 service 产物清单（注册期已拒，见 tool-spec §9）。
+- **行为变更**：以前"声明了 interface.outputs 但表单提交"的任务没有产物，现在默认
+  生成；数量对应是收紧，错误文案给出"接口声明 N 个输出，提交了 M 条，按位置对应"。
+
+---
+
 ## 6. 路线图
 
 ### Phase 0：基线 ✅
