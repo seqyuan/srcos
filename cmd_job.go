@@ -145,6 +145,11 @@ func validateOneTool(dir string, envs environment.Provider, envPath string) {
 		}
 	} else {
 		fmt.Printf("     sandbox  NOT usable: %s\n", why)
+		// For a scheduler backend the probe ran on *this* host, but the unit
+		// runs elsewhere: a missing runtime here is not the tool's problem.
+		if t.Backend == tool.BackendSGE {
+			fmt.Printf("     sandbox  (backend=sge: the probe ran on this host; the runtime must be on the compute nodes)\n")
+		}
 	}
 
 	// The named environment: referencing one that is not declared is a
@@ -167,6 +172,12 @@ func validateOneTool(dir string, envs environment.Provider, envPath string) {
 
 // sandboxStatus reports whether the declared sandbox can run here, returning
 // the resolved binary path, whether it works, and why not otherwise.
+//
+// Every sandbox the runtime can materialize gets a real probe: this function's
+// job is to answer "would a run with this tool.yaml start on *this* host", and a
+// hard-coded answer drifts the moment the runtime grows a backend (apptainer was
+// reported as "not implemented yet (Phase 6)" long after it shipped and was
+// verified on a real cluster).
 func sandboxStatus(t *tool.Tool) (path string, ok bool, why string) {
 	switch t.Sandbox {
 	case tool.SandboxNone:
@@ -174,7 +185,10 @@ func sandboxStatus(t *tool.Tool) (path string, ok bool, why string) {
 	case tool.SandboxBwrap:
 		return sandbox.BwrapProbe()
 	case tool.SandboxApptainer:
-		return "", false, "not implemented yet (Phase 6)"
+		if strings.TrimSpace(t.Image) == "" {
+			return "", false, "apptainer needs image: (a .sif path; see `srcos image pull`)"
+		}
+		return sandbox.ApptainerProbe()
 	}
 	return "", false, "unknown sandbox " + string(t.Sandbox)
 }

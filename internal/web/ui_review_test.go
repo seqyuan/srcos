@@ -113,7 +113,7 @@ func TestDashboardPlatformBlocks(t *testing.T) {
 		Recent:   []inspect.InstanceView{{ID: "alice-demo-j1", Tool: "demo", Kind: "task", Name: "a run", State: "succeeded"}},
 		Tools:    []DashboardTool{{ID: "demo", Name: "Demo", Kind: "task"}},
 	}
-	page := DashboardPage("SRCOS", "alice", nil, true, false, false, p)
+	page := DashboardPage("SRCOS", "alice", nil, true, false, false, p, nil)
 	for _, want := range []string{"平台实例", "最近任务", "My Web", "/proxy/alice/web/", "a run", "/tasks/alice-demo-j1", "工具目录", "pfStop"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("dashboard missing %q", want)
@@ -125,7 +125,7 @@ func TestDashboardPlatformBlocks(t *testing.T) {
 		t.Error("platform blocks must not live inside the drag grid")
 	}
 	// Empty platform renders no blocks; the empty-state CTA points at tools.
-	empty := DashboardPage("SRCOS", "alice", nil, true, false, false, DashboardPlatform{})
+	empty := DashboardPage("SRCOS", "alice", nil, true, false, false, DashboardPlatform{}, nil)
 	if strings.Contains(empty, "平台实例") {
 		t.Error("empty platform must not render blocks")
 	}

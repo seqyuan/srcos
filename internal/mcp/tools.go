@@ -258,6 +258,43 @@ func readTools() []tool {
 			},
 		},
 		{
+			name:  "srcos_list_flows",
+			title: "List flow runs",
+			description: "List this user's own flow runs, newest first: which flow and version, state, node " +
+				"progress, samples and timing. A user sees only runs started on their behalf (ADR-031); " +
+				"there is no user-visible flow catalogue.",
+			inputSchema: objectSchema(map[string]any{}, nil),
+			call: func(ctx context.Context, e env, args map[string]any) (any, error) {
+				runs, err := e.reader.FlowRuns(e.user)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"runs": runs}, nil
+			},
+		},
+		{
+			name:  "srcos_flow_status",
+			title: "Flow run status",
+			description: "Report one flow run: run state, per-node state and attempts, each node's task ids " +
+				"(poll them with srcos_task_status / srcos_task_logs), whether the node is .sign-ed, and the " +
+				"DAG edges. The graph comes from the definition archived when the run started, so it is what " +
+				"actually ran — not today's flow.yaml. A run that predates archiving reports archived=false.",
+			inputSchema: objectSchema(map[string]any{
+				"run": stringProp("Run id from srcos_list_flows"),
+			}, []string{"run"}),
+			call: func(ctx context.Context, e env, args map[string]any) (any, error) {
+				runID, err := requireString(args, "run")
+				if err != nil {
+					return nil, err
+				}
+				v, err := e.reader.FlowRun(e.user, runID)
+				if err != nil {
+					return nil, err
+				}
+				return v, nil
+			},
+		},
+		{
 			name:  "srcos_read_file",
 			title: "Read a text file",
 			description: "Read a text file as a sandbox path. Readable: this user's home (/home/<user>/...), a " +
@@ -452,8 +489,8 @@ func writeTools() []tool {
 			title: "Run a flow",
 			description: "Expand a flow over a sample table and start it. `samples` is the table's CSV text " +
 				"with a header row naming the flow's sample columns. Returns the runId; watch it with " +
-				"srcos_list_instances (the jobs carry flow/run/node tags). Every tool the flow uses must " +
-				"be within this token's submit scope.",
+				"srcos_flow_status (per-node state) or srcos_list_instances (the jobs carry flow/run/node " +
+				"tags). Every tool the flow uses must be within this token's submit scope.",
 			write: true,
 			inputSchema: objectSchema(map[string]any{
 				"flow":        stringProp("Flow id"),

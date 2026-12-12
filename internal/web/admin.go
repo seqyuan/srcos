@@ -29,8 +29,24 @@ type AdminData struct {
 	// Users is every registered account, for the "start a service as this
 	// user" form (the console can already stop, so it can start too).
 	Users []string
+	// Accounts is the account-management view (create / delete / password /
+	// 2FA). Before it existed an operator with the console open still needed a
+	// shell for those four operations.
+	Accounts []AccountRow
 	// DefaultAllow is shown because it silently overrides every grant.
 	DefaultAllow bool
+}
+
+// AccountRow is one account as the console lists it. The facts come from the
+// policy (admin, groups, direct grants) and the user file (2FA, services).
+type AccountRow struct {
+	Name        string
+	Admin       bool
+	TwoFA       bool
+	Services    int
+	Groups      string // comma-joined, "—" when none
+	GrantCount  int    // grants naming this user directly
+	ConfigError string // a broken user file the operator can act on
 }
 
 // AdminPage renders the management console.
@@ -46,6 +62,7 @@ func AdminPage(siteTitle, username string, data AdminData) string {
 		adminStartServiceForm(data),
 		defaultNote,
 		adminToolsTable(data.Tools),
+		adminAccountsTable(data),
 		adminUsersTable(data),
 	)
 	// The action layer runs after the tables, so every element it looks up
@@ -257,6 +274,74 @@ func grantForm(t inspect.AdminTool) string {
     </div>`, esc(t.ID), esc(users), esc(groups), checked, reqChecked, maxCPU, esc(maxMemory), maxInstances, jsString(t.ID))
 }
 
+// adminAccountsTable lists the registered accounts and their lifecycle actions.
+//
+// Passwords are set here rather than mailed: the operator types one, the same
+// way `srcos user` prompts for one. The console never displays an existing
+// password or hash — there is nothing to display.
+func adminAccountsTable(data AdminData) string {
+	var b strings.Builder
+	b.WriteString(`<table class="adm"><thead><tr><th>用户</th><th>角色</th><th>2FA</th><th>组</th><th>直接授权</th><th>服务</th><th></th></tr></thead><tbody>`)
+	for _, a := range data.Accounts {
+		switch {
+		case a.ConfigError != "":
+			fmt.Fprintf(&b, `<tr><td class="mono">%s</td><td colspan="5" class="adm-empty">配置文件无法解析：%s</td>`,
+				esc(a.Name), esc(a.ConfigError))
+		case a.Admin:
+			fmt.Fprintf(&b, `<tr><td class="mono">%s</td><td><span class="tag ok">管理员</span></td>`, esc(a.Name))
+		default:
+			fmt.Fprintf(&b, `<tr><td class="mono">%s</td><td><span class="tag">用户</span></td>`, esc(a.Name))
+		}
+		if a.ConfigError != "" {
+			fmt.Fprintf(&b, `<td class="right"><button type="button" class="adm-btn sm danger" onclick="admDeleteUser(%s)">删除</button></td></tr>`, jsString(a.Name))
+			continue
+		}
+		twofa := `<span class="tag">未开启</span>`
+		if a.TwoFA {
+			twofa = `<span class="tag ok">已开启</span>`
+		}
+		groups := a.Groups
+		if groups == "" {
+			groups = "—"
+		}
+		grants := "—"
+		if a.GrantCount > 0 {
+			grants = fmt.Sprintf("%d 条", a.GrantCount)
+		}
+		fmt.Fprintf(&b, `<td>%s</td><td class="mono">%s</td><td class="mono">%s</td><td class="mono">%d</td>`,
+			twofa, esc(groups), grants, a.Services)
+		fmt.Fprintf(&b, `<td class="right">
+        <button type="button" class="adm-btn sm" onclick="admResetPassword(%s)">改密码</button>
+        %s
+        <button type="button" class="adm-btn sm danger" onclick="admDeleteUser(%s)">删除</button>
+      </td></tr>`,
+			jsString(a.Name),
+			ternaryStr(a.TwoFA, fmt.Sprintf(`<button type="button" class="adm-btn sm" onclick="admReset2FA(%s)">关闭 2FA</button>`, jsString(a.Name)), ""),
+			jsString(a.Name))
+	}
+	if len(data.Accounts) == 0 {
+		b.WriteString(`<tr><td colspan="7" class="adm-empty">还没有任何账号。</td></tr>`)
+	}
+	b.WriteString(`<tr><td colspan="7">
+    <div class="grant-form" data-user-add="1">
+      <label>新建账号 <input type="text" name="name" placeholder="alice（小写字母/数字/-/_/.）"></label>
+      <label>初始密码 <input type="password" name="password" placeholder="至少 8 位"></label>
+      <label class="adm-check"><input type="checkbox" name="admin"> 设为管理员</label>
+      <div class="adm-actions"><button type="button" class="adm-btn primary sm" onclick="admCreateUser(this)">创建</button></div>
+    </div>
+  </td></tr>`)
+	b.WriteString(`</tbody></table>`)
+	return b.String()
+}
+
+// ternaryStr keeps the admin table readable when a value is a fragment.
+func ternaryStr(cond bool, a, b string) string {
+	if cond {
+		return a
+	}
+	return b
+}
+
 // adminUsersTable renders the groups and admins, with an editor that replaces
 // the whole list (the policy's own semantics: a group is a list, not a delta).
 func adminUsersTable(data AdminData) string {
@@ -436,6 +521,34 @@ function admDenyRequest(id) {
   var note = prompt('拒绝 ' + id + ' 的理由（可留空）：');
   if (note === null) { return; }
   admFetch('POST', '/api/admin/requests/' + encodeURIComponent(id) + '/deny', {note: note}, '已拒绝');
+}
+// ── account lifecycle (create / delete / password / 2FA) ──
+// The prompts are deliberate: a password typed into a prompt is not stored by
+// the page, and these are one-off operator actions, not a workflow.
+function admCreateUser(btn) {
+  var form = btn.closest('.grant-form');
+  var name = form.querySelector('[name=name]').value.trim();
+  var password = form.querySelector('[name=password]').value;
+  var admin = form.querySelector('[name=admin]').checked;
+  if (!name) { admToast('缺少用户名', true); return; }
+  if (password.length < 8) { admToast('密码至少 8 位', true); return; }
+  admFetch('POST', '/api/admin/users', {name: name, password: password, admin: admin},
+    '已创建 ' + name + (admin ? '（管理员）' : ''));
+}
+function admResetPassword(name) {
+  var pw = prompt('为 ' + name + ' 设置新密码（至少 8 位）：');
+  if (pw === null) { return; }
+  if (pw.length < 8) { admToast('密码至少 8 位', true); return; }
+  admFetch('PUT', '/api/admin/users/' + encodeURIComponent(name) + '/password', {password: pw},
+    '已重置 ' + name + ' 的密码');
+}
+function admReset2FA(name) {
+  if (!confirm('关闭 ' + name + ' 的两步验证？该用户下次登录只需密码。')) { return; }
+  admFetch('DELETE', '/api/admin/users/' + encodeURIComponent(name) + '/2fa', null, '已关闭 2FA');
+}
+function admDeleteUser(name) {
+  if (!confirm('删除账号 ' + name + '？它的 agent token 会一并撤销；工作区与产物不会被删除。')) { return; }
+  admFetch('DELETE', '/api/admin/users/' + encodeURIComponent(name), null, '已删除 ' + name);
 }
 function admSaveGroup(btn) {
   var form = btn.closest('.grant-form');

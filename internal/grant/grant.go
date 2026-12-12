@@ -406,6 +406,28 @@ func (p *Policy) ToolsNobodyCanReach() []string {
 	return out
 }
 
+// GrantCountOf counts the grants that mention this user directly (by name),
+// so the admin console can show how an account is wired without listing every
+// grant. Group-based and public access is reported through GroupsOf / Allowed,
+// not conflated here: "named on N grants" is the fact this answers.
+func (p *Policy) GrantCountOf(username string) int {
+	if p == nil {
+		return 0
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	n := 0
+	for _, g := range p.Grants {
+		for _, u := range g.Users {
+			if u == username {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
 // GroupsOf returns the groups a user belongs to, for display and audit.
 func (p *Policy) GroupsOf(username string) []string {
 	if p == nil {

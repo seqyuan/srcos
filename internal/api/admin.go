@@ -137,6 +137,14 @@ func (h *Handler) adminHandler(w http.ResponseWriter, r *http.Request) bool {
 	case path == "/admins" && r.Method == http.MethodPut:
 		h.adminSetAdmins(w, r, username)
 
+	// Account lifecycle (create / delete / password / 2FA). Browser session
+	// only: a credential must not be able to mint another credential.
+	case path == "/users":
+		h.handleAdminUsers(w, r, username)
+
+	case strings.HasPrefix(path, "/users/"):
+		h.handleAdminUser(w, r, username, strings.TrimPrefix(path, "/users/"))
+
 	case path == "/policy" && r.Method == http.MethodGet:
 		policy := h.opts.Policy.Snapshot()
 		writeJSON(w, 200, map[string]any{

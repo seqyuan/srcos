@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased — UI 评审收尾与平台面补齐
+
+- **管理端用户管理（P2 提前）**：`/admin` 的「用户与组」新增账号表 —— 新建账号（可设为管理员）、
+  改密码、关闭 2FA、删除账号（同时撤销其 agent token，拒绝删掉最后一个管理员），
+  全部入审计（`user.create` / `user.password` / `user.2fa_reset` / `user.delete`）。
+  管理面仍只认浏览器 session。此前这四项只能靠 `srcos user/passwd/2fa-reset/del`。
+- **MCP 补 flow 读工具**：`srcos_list_flows` 与 `srcos_flow_status`（逐节点状态/尝试数/task id/
+  `.sign`/DAG 边；图来自归档定义，旧运行 `archived=false`）——agent 不再需要靠实例 tag 猜流程进度。
+- **卡片存活状态点（P1-3）**：仪表盘卡片显示后端可达/不可达/未探测（仅 tooltip 区分的三态）；
+  按需探测（1s 超时、16 并发上限、20s 缓存、请求路径最多等 150ms），并用与代理相同的
+  `config.ResolveAllowedIPs` 先校验——探测不会变成 SSRF 扫描器。
+- **修正陈旧判定**：`srcos tool validate`/`doctor` 曾把 `sandbox: apptainer` 报成
+  「not implemented yet (Phase 6)」，而该后端早已实现并真机验证；现在调真实 probe，
+  并区分「缺 image」（工具问题）与「运行时不在本机」（环境问题）。
+- **模板防线**：`dashboard.html` 里一个 `border-radius: 50%` 被 `fmt.Sprintf` 当成动词、
+  静默吃掉一个参数（标题槽位变成导航栏）；新增测试锁住「模板中的格式动词数 == `%s` 数」。
+
 ## Unreleased — UI 评审 P1：流程运行页、目录搜索、列表体验
 
 - **用户侧 `/flows` 运行页（ADR-031）**：运行列表 + 单运行详情。执行图是**服务端 SVG**

@@ -94,6 +94,10 @@ type Server struct {
 	// reads, so an unauthenticated scrape does not trigger a full directory scan
 	// (see snapshot.go).
 	instances *instanceSnapshot
+	// cards probes the TCP endpoints behind manual-forward cards, with a
+	// bounded, cached, off-request-path dial (see cardprobe.go). It exists
+	// because those cards have no reconcile result to reuse.
+	cards *cardProber
 }
 
 // Options carries the seams the gateway needs beyond the user registry:
@@ -379,6 +383,7 @@ func NewWithOptions(state *config.StateConfig, configDir string, opts Options) *
 		instances: newInstanceSnapshot(func() ([]*runtime.Instance, error) {
 			return runtime.ListInstances(config.DirOf(registry))
 		}),
+		cards: newCardProber(),
 	}
 	if srv.runner != nil {
 		srv.reaper = &runtime.Reaper{

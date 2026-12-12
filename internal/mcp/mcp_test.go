@@ -311,6 +311,7 @@ func TestToolsListDeclaresSchemas(t *testing.T) {
 		"srcos_list_tools": false, "srcos_describe_tool": false, "srcos_list_storages": false,
 		"srcos_list_paths": false, "srcos_list_instances": false, "srcos_task_status": false,
 		"srcos_task_logs": false, "srcos_list_artifacts": false, "srcos_read_file": false,
+		"srcos_list_flows": false, "srcos_flow_status": false,
 	}
 	for _, raw := range tools {
 		tool, ok := raw.(map[string]any)

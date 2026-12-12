@@ -59,7 +59,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		if policy, ok := s.grants.(*grant.Policy); ok {
 			admin = policy.IsAdmin(session.UserID)
 		}
-		sendHTML(w, 200, web.DashboardPage(s.siteTitle, session.UserID, services, writable, twoFAEnabled, admin, s.dashboardPlatform(session.UserID)))
+		sendHTML(w, 200, web.DashboardPage(s.siteTitle, session.UserID, services, writable, twoFAEnabled, admin, s.dashboardPlatform(session.UserID), s.cards.cardStates(services)))
 	} else {
 		sendHTML(w, 200, web.LoginPage(s.siteTitle, "", ""))
 	}
@@ -139,6 +139,27 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	for _, u := range s.registry.ListUsers() {
 		users = append(users, u.Username)
 	}
+	sort.Strings(users)
+
+	// Account management rows: the policy's view (admin/groups/grants) joined
+	// with the user file (2FA, services). A broken file is listed with its
+	// error rather than hidden — that is what an operator needs to fix it.
+	accounts := make([]web.AccountRow, 0, len(users))
+	for _, name := range users {
+		row := web.AccountRow{Name: name}
+		cfg, cerr := config.LoadUserConfig(config.UserConfigPath(config.DirOf(s.registry), name))
+		if cerr != nil {
+			row.ConfigError = cerr.Error()
+			accounts = append(accounts, row)
+			continue
+		}
+		row.TwoFA = cfg.Auth.TOTPSecret != ""
+		row.Services = len(cfg.Services)
+		row.Groups = strings.Join(snapshot.GroupsOf(name), ", ")
+		row.Admin = snapshot.IsAdmin(name)
+		row.GrantCount = snapshot.GrantCountOf(name)
+		accounts = append(accounts, row)
+	}
 	// Pending access requests (B3). A read failure must not blank the console,
 	// so it is logged and the section reads "none".
 	var pending []accessrequest.Request
@@ -158,6 +179,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		Admins:       snapshot.Admins,
 		Groups:       snapshot.Groups,
 		Users:        users,
+		Accounts:     accounts,
 		Requests:     pending,
 		DefaultAllow: snapshot.DefaultAllow,
 	}))

@@ -99,8 +99,8 @@ func TestMCPThroughTheGateway(t *testing.T) {
 	}
 	result, _ = body["result"].(map[string]any)
 	tools, _ := result["tools"].([]any)
-	if len(tools) != 9 {
-		t.Fatalf("expected the nine read-only tools, got %d", len(tools))
+	if len(tools) != 11 {
+		t.Fatalf("expected the eleven read-only tools, got %d", len(tools))
 	}
 
 	rec, body = mcpPost(t, srv, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"srcos_list_tools","arguments":{}}}`, "Bearer "+token)

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -139,7 +141,13 @@ type DashboardTool struct {
 	Kind string
 }
 
-func DashboardPage(siteTitle, username string, services []config.ServiceConfig, writable, twoFAEnabled, admin bool, platform DashboardPlatform) string {
+// CardState carries the manual-forward cards' liveness (P1-3), keyed by
+// "host:port" — the card renderer looks up its own endpoint. The value is
+// "up" | "down" | "unknown"; unknown is a real answer (a host we did not or
+// could not check), not a euphemism for down.
+type CardState map[string]string
+
+func DashboardPage(siteTitle, username string, services []config.ServiceConfig, writable, twoFAEnabled, admin bool, platform DashboardPlatform, cards CardState) string {
 	grouped := config.GroupServicesByCategory(services)
 	bootJSON := marshalScriptJSON(dashboardBoot{
 		Username: username,
@@ -147,7 +155,7 @@ func DashboardPage(siteTitle, username string, services []config.ServiceConfig, 
 		Writable: writable,
 	})
 
-	categoriesHTML := renderCategories(grouped, username, writable)
+	categoriesHTML := renderCategories(grouped, username, writable, cards)
 	if categoriesHTML == "" {
 		// The primary CTA is the tool platform, not the legacy forwarder
 		// (plan D4): a new user's first step is running a tool, not adding a
@@ -433,26 +441,26 @@ func marshalScriptJSON(v interface{}) string {
 	return s
 }
 
-func renderCategories(groups []config.GroupedServices, username string, writable bool) string {
+func renderCategories(groups []config.GroupedServices, username string, writable bool, cardStates CardState) string {
 	if len(groups) == 0 {
 		return ""
 	}
 	blocks := make([]string, 0, len(groups))
 	for _, g := range groups {
-		cards := make([]string, 0, len(g.Services))
+		cardsHTML := make([]string, 0, len(g.Services))
 		for _, s := range g.Services {
-			cards = append(cards, renderCard(s, username, writable))
+			cardsHTML = append(cardsHTML, renderCard(s, username, writable, cardStates))
 		}
 		blocks = append(blocks, fmt.Sprintf(`
     <section class="category-block" data-category="%s">
       <h2 class="category-title">%s</h2>
       <div class="card-grid" data-drop-zone>%s</div>
-    </section>`, esc(g.Category), esc(g.Category), strings.Join(cards, "")))
+    </section>`, esc(g.Category), esc(g.Category), strings.Join(cardsHTML, "")))
 	}
 	return strings.Join(blocks, "")
 }
 
-func renderCard(s config.ServiceConfig, username string, writable bool) string {
+func renderCard(s config.ServiceConfig, username string, writable bool, cards CardState) string {
 	proxyURL := fmt.Sprintf("/proxy/%s%s/", username, s.Path)
 	desc := ""
 	if s.Description != "" {
@@ -487,13 +495,30 @@ func renderCard(s config.ServiceConfig, username string, writable bool) string {
 
 	faviconHTML := renderFavicon(username, s.Path, firstChar)
 
+	// Liveness dot (P1-3): a card is a pointer, so a resting card says nothing
+	// about whether the backend is there. The title carries the distinction
+	// between "down" and "unknown" — a host we refused to probe is not broken.
+	dot := ""
+	cardHost := s.Host
+	if cardHost == "" {
+		cardHost = "127.0.0.1"
+	}
+	endpoint := net.JoinHostPort(cardHost, strconv.Itoa(s.Port))
+	if state, ok := cards[endpoint]; ok {
+		label := map[string]string{"up": "可达", "down": "不可达", "unknown": "未探测到"}[state]
+		if label == "" {
+			label = state
+		}
+		dot = fmt.Sprintf(`<span class="card-dot %s" title="后端 %s：%s"></span>`, esc(state), esc(endpoint), esc(label))
+	}
+
 	return fmt.Sprintf(`
   <div class="service-card" data-id="%s" data-category="%s">
     %s
     <a class="card-link" href="%s" target="_blank" rel="noopener noreferrer">
       <div class="card-icon">%s</div>
       <div class="card-body">
-        <h2>%s</h2>
+        <h2>%s%s</h2>
         %s
         <div class="card-meta">
           <span class="endpoint">%s:%d</span>
@@ -509,6 +534,7 @@ func renderCard(s config.ServiceConfig, username string, writable bool) string {
 		esc(proxyURL),
 		faviconHTML,
 		esc(s.Name),
+		dot,
 		desc,
 		esc(s.Host), s.Port,
 		wsBadge,
