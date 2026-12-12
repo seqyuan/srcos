@@ -259,18 +259,18 @@ func ToolFormPage(siteTitle, username string, t *tool.Tool, storages []storage.S
 	// A service gets no "时长" input: its real ceiling is lifecycle.max_lifetime
 	// (walltime is only an SGE lease seed), so offering the field would be a
 	// silently ineffective control — exactly what this remediation removes.
-	timeLabel := fmt.Sprintf(`  <label>时长 <input type="text" name="__time" placeholder="%s"></label>`, esc(t.Resources.Walltime))
-	defaults := fmt.Sprintf("%d 核 / %s / %s", t.Resources.CPU, esc(t.Resources.Memory), esc(t.Resources.Walltime))
+	timeLabel := fmt.Sprintf(`  <label>时长 <input type="text" name="__time" placeholder="%s"></label>`, esc(t.Res().Walltime))
+	defaults := fmt.Sprintf("%d 核 / %s / %s", t.Res().CPU, esc(t.Res().Memory), esc(t.Res().Walltime))
 	if service {
 		timeLabel = ""
-		defaults = fmt.Sprintf("%d 核 / %s", t.Resources.CPU, esc(t.Resources.Memory))
+		defaults = fmt.Sprintf("%d 核 / %s", t.Res().CPU, esc(t.Res().Memory))
 	}
 	fmt.Fprintf(&b, `<details class="adv"><summary>高级选项：资源（默认 %s）<span class="adv-set" id="res-set"></span></summary>
   <label>CPU <input type="number" name="__cpu" min="1" max="%d" placeholder="%d"></label>
   <label>内存 <input type="text" name="__mem" placeholder="%s"></label>
 %s
 </details>`,
-		defaults, t.Resources.CPU, t.Resources.CPU, esc(t.Resources.Memory), timeLabel)
+		defaults, t.Res().CPU, t.Res().CPU, esc(t.Res().Memory), timeLabel)
 
 	action := "运行"
 	if service {

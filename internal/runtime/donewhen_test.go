@@ -50,7 +50,7 @@ func TestRunTaskHonoursToolLevelDoneWhen(t *testing.T) {
 		ID: "probe", Version: "0.1.0", Name: "Probe",
 		Kind: tool.KindTask, Backend: tool.BackendLocal, Sandbox: tool.SandboxNone,
 		Dir:       t.TempDir(),
-		Resources: tool.Resources{CPU: 1, Memory: "64Mi", Walltime: "0:00:05"},
+		Resources: &tool.Resources{CPU: 1, Memory: "64Mi", Walltime: "0:00:05"},
 		Completion: &tool.Completion{
 			DoneWhen:        &tool.DoneWhen{Type: tool.DoneWhenFileExists, Path: "/workspace/out/_SUCCESS"},
 			DoneWhenTimeout: "0:00:01",

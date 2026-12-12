@@ -22,7 +22,7 @@ func TestAdmitIsAtomicAcrossConcurrentStarters(t *testing.T) {
 		ConfigDir: t.TempDir(),
 		Grants:    fixedGrants{allowed: true, quota: grant.Quota{MaxInstances: 1}},
 	})
-	tl := &tool.Tool{ID: "demo", Resources: tool.Resources{CPU: 1, Memory: "1Gi"}}
+	tl := &tool.Tool{ID: "demo", Resources: &tool.Resources{CPU: 1, Memory: "1Gi"}}
 	j := &job.Job{}
 
 	first, err := c.admit("alice", tl, j, "alice-demo-1")
@@ -50,7 +50,7 @@ func TestReservationStopsCountingWhenTheRecordExists(t *testing.T) {
 		ConfigDir: dir,
 		Grants:    fixedGrants{allowed: true, quota: grant.Quota{MaxInstances: 2, MaxCPU: 2}},
 	})
-	tl := &tool.Tool{ID: "demo", Resources: tool.Resources{CPU: 1, Memory: "1Gi"}}
+	tl := &tool.Tool{ID: "demo", Resources: &tool.Resources{CPU: 1, Memory: "1Gi"}}
 	res, err := c.admit("alice", tl, &job.Job{}, "alice-demo-1")
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +73,7 @@ func TestAdmitRefusesAnUnauthorizedUser(t *testing.T) {
 		ConfigDir: t.TempDir(),
 		Grants:    fixedGrants{allowed: false},
 	})
-	tl := &tool.Tool{ID: "demo", Resources: tool.Resources{CPU: 1, Memory: "1Gi"}}
+	tl := &tool.Tool{ID: "demo", Resources: &tool.Resources{CPU: 1, Memory: "1Gi"}}
 	if _, err := c.admit("alice", tl, &job.Job{}, "alice-demo-1"); err == nil {
 		t.Fatal("admission must refuse a user without a grant")
 	}

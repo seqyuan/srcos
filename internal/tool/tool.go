@@ -128,7 +128,7 @@ type Tool struct {
 
 	Interface        Interface `yaml:"interface"`
 	RequiresStorages []string  `yaml:"requires_storages,omitempty"`
-	Resources        Resources `yaml:"resources"`
+	Resources        *Resources `yaml:"resources,omitempty"`
 	Internal         *Internal `yaml:"internal,omitempty"`
 
 	Ingress    *Ingress      `yaml:"ingress,omitempty"`
@@ -268,6 +268,19 @@ type Resources struct {
 	// applied value.
 	HMem string `yaml:"h_vmem,omitempty" json:"h_vmem,omitempty"`
 	VMem string `yaml:"v_mem,omitempty" json:"v_mem,omitempty"`
+}
+
+// Res returns the tool's declared resources by value, or the zero value when
+// the tool declared none. Resources is a pointer so registration can tell
+// "declared" from "absent" (backend: external must not declare it); every
+// consumer that just wants the numbers reads through Res so a nil never
+// panics. The zero value is meaningful: cpu 0 / memory "" means "no ceiling
+// declared here", which is exactly what an external tool has.
+func (t *Tool) Res() Resources {
+	if t == nil || t.Resources == nil {
+		return Resources{}
+	}
+	return *t.Resources
 }
 
 // Internal is advisory: SRCOS validates the combination but never executes
@@ -865,19 +878,23 @@ func (t *Tool) Validate() error {
 	// declaring them there would be dead configuration.
 	external := t.Backend == BackendExternal
 	if !external {
-		if _, err := ParseWalltimeOrZero(t.Resources.Walltime); err != nil {
+		if t.Resources == nil {
+			bad("resources is required: SRCOS enforces cpu/memory (and walltime for tasks) at the unit boundary")
+		}
+		res := t.Res()
+		if _, err := ParseWalltimeOrZero(res.Walltime); err != nil {
 			bad("resources.walltime: %v", err)
 		}
-		if _, err := ParseMemory(t.Resources.Memory); err != nil {
+		if _, err := ParseMemory(res.Memory); err != nil {
 			bad("resources.memory: %v", err)
 		}
-		if t.Resources.CPU < 1 {
-			bad("resources.cpu must be >= 1, got %d", t.Resources.CPU)
+		if res.CPU < 1 {
+			bad("resources.cpu must be >= 1, got %d", res.CPU)
 		}
-		if t.Resources.GPU < 0 {
-			bad("resources.gpu must not be negative, got %d", t.Resources.GPU)
+		if res.GPU < 0 {
+			bad("resources.gpu must not be negative, got %d", res.GPU)
 		}
-		if t.Resources.HMem != "" || t.Resources.VMem != "" {
+		if res.HMem != "" || res.VMem != "" {
 			bad("resources.h_vmem/v_mem are legacy aliases and are not applied; use resources.memory")
 		}
 	}
@@ -891,7 +908,7 @@ func (t *Tool) Validate() error {
 		if t.Lifecycle != nil {
 			bad("kind: task must not declare lifecycle (use resources.walltime)")
 		}
-		if t.Resources.Walltime == "" {
+		if t.Res().Walltime == "" {
 			bad("kind: task requires resources.walltime")
 		}
 	case KindService:

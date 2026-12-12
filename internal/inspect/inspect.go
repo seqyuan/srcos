@@ -149,7 +149,7 @@ func viewOf(t *tool.Tool, storages []StorageView) ToolView {
 		Sandbox:     string(t.Sandbox),
 		Entry:       t.Entry,
 		Interface:   t.Interface,
-		Resources:   t.Resources,
+		Resources:   t.Res(),
 		Storages:    storages,
 	}
 }

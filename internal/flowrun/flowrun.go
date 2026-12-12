@@ -882,17 +882,17 @@ func (r *Runner) checkQuota(u flow.Unit, all []*unit) error {
 			continue
 		}
 		used.Instances++
-		used.CPU += other.plan.Tool.Resources.CPU
-		if other.plan.Tool.Resources.Memory != "" {
-			if b, err := tool.ParseMemory(other.plan.Tool.Resources.Memory); err == nil {
+		used.CPU += other.plan.Tool.Res().CPU
+		if other.plan.Tool.Res().Memory != "" {
+			if b, err := tool.ParseMemory(other.plan.Tool.Res().Memory); err == nil {
 				used.Memory += b
 			}
 		}
 	}
 
-	want := grant.Usage{Instances: 1, CPU: u.Tool.Resources.CPU}
-	if u.Tool.Resources.Memory != "" {
-		if b, err := tool.ParseMemory(u.Tool.Resources.Memory); err == nil {
+	want := grant.Usage{Instances: 1, CPU: u.Tool.Res().CPU}
+	if u.Tool.Res().Memory != "" {
+		if b, err := tool.ParseMemory(u.Tool.Res().Memory); err == nil {
 			want.Memory = b
 		}
 	}

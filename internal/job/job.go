@@ -195,31 +195,31 @@ func Validate(j *Job, t *tool.Tool) error {
 		if j.Resources.CPU < 0 {
 			bad("resources.cpu must not be negative")
 		}
-		if j.Resources.CPU > 0 && t.Resources.CPU > 0 && j.Resources.CPU > t.Resources.CPU {
-			bad("resources.cpu %d exceeds the tool ceiling %d", j.Resources.CPU, t.Resources.CPU)
+		if j.Resources.CPU > 0 && t.Res().CPU > 0 && j.Resources.CPU > t.Res().CPU {
+			bad("resources.cpu %d exceeds the tool ceiling %d", j.Resources.CPU, t.Res().CPU)
 		}
 		if j.Resources.Memory != "" {
 			want, err := tool.ParseMemory(j.Resources.Memory)
 			if err != nil {
 				bad("resources.memory: %v", err)
-			} else if ceiling, err := tool.ParseMemory(t.Resources.Memory); err == nil && want > ceiling {
-				bad("resources.memory %s exceeds the tool ceiling %s", j.Resources.Memory, t.Resources.Memory)
+			} else if ceiling, err := tool.ParseMemory(t.Res().Memory); err == nil && want > ceiling {
+				bad("resources.memory %s exceeds the tool ceiling %s", j.Resources.Memory, t.Res().Memory)
 			}
 		}
 		if j.Resources.Walltime != "" {
 			want, err := tool.ParseWalltime(j.Resources.Walltime)
 			if err != nil {
 				bad("resources.walltime: %v", err)
-			} else if ceiling, err := tool.ParseWalltime(t.Resources.Walltime); err == nil && ceiling > 0 && want > ceiling {
-				bad("resources.walltime %s exceeds the tool ceiling %s", j.Resources.Walltime, t.Resources.Walltime)
+			} else if ceiling, err := tool.ParseWalltime(t.Res().Walltime); err == nil && ceiling > 0 && want > ceiling {
+				bad("resources.walltime %s exceeds the tool ceiling %s", j.Resources.Walltime, t.Res().Walltime)
 			}
 		}
 		// GPU is a real scheduler resource on SGE (`-l gpu=N`), so the
 		// lower-only rule applies to it exactly as it does to CPU and memory.
 		if j.Resources.GPU < 0 {
 			bad("resources.gpu must not be negative")
-		} else if j.Resources.GPU > t.Resources.GPU {
-			bad("resources.gpu %d exceeds the tool ceiling %d", j.Resources.GPU, t.Resources.GPU)
+		} else if j.Resources.GPU > t.Res().GPU {
+			bad("resources.gpu %d exceeds the tool ceiling %d", j.Resources.GPU, t.Res().GPU)
 		}
 		if j.Resources.HMem != "" || j.Resources.VMem != "" {
 			bad("resources.h_vmem/v_mem are not supported; use resources.memory")
@@ -319,7 +319,7 @@ func ParamEnv(params map[string]any) []string {
 // EffectiveResources merges the job's overrides onto the tool's declaration.
 // Only lowering is allowed, so a plain min() is the correct semantics.
 func EffectiveResources(j *Job, t *tool.Tool) tool.Resources {
-	out := t.Resources
+	out := t.Res()
 	if j == nil || j.Resources == nil {
 		return out
 	}

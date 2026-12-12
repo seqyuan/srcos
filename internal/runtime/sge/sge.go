@@ -314,7 +314,7 @@ func (b *Backend) Start(ctx context.Context, req runtime.StartRequest) (runtime.
 // becomes the scheduler's language; nothing downstream re-derives it.
 func (b *Backend) qsubArgs(req runtime.StartRequest) []string {
 	t := req.Tool
-	res := t.Resources
+	res := t.Res()
 	if req.Job != nil {
 		res = job.EffectiveResources(req.Job, t)
 	}
@@ -766,7 +766,7 @@ func (b *Backend) UnitRenew(ctx context.Context, inst *runtime.Instance, t *tool
 	if t == nil {
 		return false, errors.New("walltime renewal needs the tool's resource declaration")
 	}
-	res := t.Resources
+	res := t.Res()
 	res.Walltime = newHRT
 	args := append(b.resourceLimits(res, b.slotsFor(res)), inst.BackendRef)
 	out, err := b.Config.runner().Run(ctx, b.Config.bin("qalter"), args...)
@@ -861,7 +861,7 @@ func declaredWalltime(t *tool.Tool) time.Duration {
 	if t == nil {
 		return 0
 	}
-	secs, err := tool.ParseWalltimeOrZero(t.Resources.Walltime)
+	secs, err := tool.ParseWalltimeOrZero(t.Res().Walltime)
 	if err != nil || secs <= 0 {
 		return 0
 	}

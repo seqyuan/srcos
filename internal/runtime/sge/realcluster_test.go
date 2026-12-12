@@ -70,7 +70,7 @@ func realTaskRequest(t *testing.T, cfg Config, runID, script string, outDir stri
 		Kind:      tool.KindTask,
 		Backend:   tool.BackendSGE,
 		Sandbox:   tool.SandboxNone,
-		Resources: tool.Resources{CPU: 1, Memory: "256Mi", Walltime: "0:05:00"},
+		Resources: &tool.Resources{CPU: 1, Memory: "256Mi", Walltime: "0:05:00"},
 	}
 	return runtime.StartRequest{
 		Tool:       tl,
@@ -177,7 +177,7 @@ func TestRealClusterServiceTunnel(t *testing.T) {
 		Kind:      tool.KindService,
 		Backend:   tool.BackendSGE,
 		Sandbox:   tool.SandboxNone,
-		Resources: tool.Resources{CPU: 1, Memory: "256Mi", Walltime: "0:05:00"},
+		Resources: &tool.Resources{CPU: 1, Memory: "256Mi", Walltime: "0:05:00"},
 		Ingress:   &tool.Ingress{Port: 0},
 	}
 	req := runtime.StartRequest{
@@ -245,7 +245,7 @@ func TestRealClusterWalltimeRenewal(t *testing.T) {
 		Kind:      tool.KindTask,
 		Backend:   tool.BackendSGE,
 		Sandbox:   tool.SandboxNone,
-		Resources: tool.Resources{CPU: 1, Memory: "256Mi", Walltime: "0:02:00"},
+		Resources: &tool.Resources{CPU: 1, Memory: "256Mi", Walltime: "0:02:00"},
 	}
 	req := runtime.StartRequest{
 		Tool:       tl,
@@ -330,7 +330,7 @@ func TestRealClusterApptainerSandbox(t *testing.T) {
 		Backend:   tool.BackendSGE,
 		Sandbox:   tool.SandboxApptainer,
 		Image:     sif,
-		Resources: tool.Resources{CPU: 1, Memory: "8Gi", Walltime: "0:05:00", Queue: queue},
+		Resources: &tool.Resources{CPU: 1, Memory: "8Gi", Walltime: "0:05:00", Queue: queue},
 	}
 	script := "set -e\n" +
 		"echo INSIDE-OK\n" +

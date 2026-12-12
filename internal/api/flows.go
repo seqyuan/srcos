@@ -290,7 +290,7 @@ func (h *Handler) flowTools() []adminToolView {
 	for _, t := range tools {
 		out = append(out, adminToolView{
 			ID: t.ID, Version: t.Version, Name: t.Name, Kind: string(t.Kind),
-			Backend: string(t.Backend), Interface: t.Interface, Resources: t.Resources,
+			Backend: string(t.Backend), Interface: t.Interface, Resources: t.Res(),
 		})
 	}
 	return out

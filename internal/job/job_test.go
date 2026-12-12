@@ -35,7 +35,7 @@ func demoTool() *tool.Tool {
 		Version:       "0.1.0",
 		Kind:          tool.KindTask,
 		Backend:       tool.BackendLocal,
-		Resources:     tool.Resources{CPU: 8, Memory: "8Gi", Walltime: "4:00:00"},
+		Resources:     &tool.Resources{CPU: 8, Memory: "8Gi", Walltime: "4:00:00"},
 		Interface: tool.Interface{
 			Inputs: []tool.Input{
 				{Name: "samples", Type: tool.TypeString, Required: true, Default: "S1,S2"},
@@ -201,7 +201,7 @@ func TestEffectiveResourcesFallsBackToTool(t *testing.T) {
 	dir := writeJob(t, "j", `{"schemaVersion":1,"name":"x"}`)
 	j, _ := Load(dir)
 	eff := EffectiveResources(j, demoTool())
-	if eff != demoTool().Resources {
+	if eff != demoTool().Res() {
 		t.Fatalf("no overrides should yield the tool declaration, got %+v", eff)
 	}
 }

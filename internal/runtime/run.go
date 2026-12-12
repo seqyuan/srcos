@@ -200,7 +200,7 @@ func (r *Runner) prepare(t *tool.Tool, j *job.Job, jobID string) (*prepared, err
 		}
 	}
 
-	res := t.Resources
+	res := t.Res()
 	if j != nil {
 		res = job.EffectiveResources(j, t)
 	}
@@ -613,7 +613,7 @@ func probeTimeout(t *tool.Tool, j *job.Job) time.Duration {
 		}
 	}
 	if t != nil {
-		res := t.Resources
+		res := t.Res()
 		if j != nil {
 			res = job.EffectiveResources(j, t)
 		}
@@ -2288,7 +2288,7 @@ func findTool(toolsDir, id string) (*tool.Tool, error) {
 
 // requestedResources is what the unit actually asked for, after job overrides.
 func requestedResources(t *tool.Tool, j *job.Job) (int, string) {
-	res := t.Resources
+	res := t.Res()
 	if j != nil {
 		res = job.EffectiveResources(j, t)
 	}
@@ -2297,7 +2297,7 @@ func requestedResources(t *tool.Tool, j *job.Job) (int, string) {
 
 // walltimeSeconds is the effective walltime (0 when unset or unparsable).
 func walltimeSeconds(t *tool.Tool, j *job.Job) int64 {
-	res := t.Resources
+	res := t.Res()
 	if j != nil {
 		res = job.EffectiveResources(j, t)
 	}

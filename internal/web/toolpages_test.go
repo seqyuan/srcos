@@ -83,7 +83,7 @@ func TestTaskPageOffersStopForALiveInstance(t *testing.T) {
 func TestRawFileInputFallsBackToText(t *testing.T) {
 	tl := &tool.Tool{
 		ID: "raw", Name: "Raw", Kind: tool.KindTask, Version: "1", Entry: "work.sh",
-		Resources: tool.Resources{CPU: 1, Memory: "1Gi", Walltime: "0:10:00"},
+		Resources: &tool.Resources{CPU: 1, Memory: "1Gi", Walltime: "0:10:00"},
 		Interface: tool.Interface{Inputs: []tool.Input{{Name: "f", Type: tool.TypeFile}}},
 	}
 	page := ToolFormPage("srcos", "alice", tl, nil, nil, QuotaView{})

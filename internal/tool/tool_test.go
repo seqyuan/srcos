@@ -497,8 +497,8 @@ func TestLoadRealHelloFanout(t *testing.T) {
 	if tl.Kind != KindTask || tl.Sandbox != SandboxBwrap || tl.Backend != BackendLocal {
 		t.Fatalf("unexpected example config: kind=%s sandbox=%s backend=%s", tl.Kind, tl.Sandbox, tl.Backend)
 	}
-	if tl.Resources.CPU != 5 {
-		t.Fatalf("example cpu should be the aggregate 5, got %d", tl.Resources.CPU)
+	if tl.Res().CPU != 5 {
+		t.Fatalf("example cpu should be the aggregate 5, got %d", tl.Res().CPU)
 	}
 	var samples *Input
 	for i := range tl.Interface.Inputs {

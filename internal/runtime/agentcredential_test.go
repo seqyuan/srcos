@@ -61,7 +61,7 @@ func TestStartServiceMountsTheCredentialPerInstance(t *testing.T) {
 		ID: "web", Version: "0.1.0", Name: "Web",
 		Kind: tool.KindService, Backend: "local", Sandbox: tool.SandboxBwrap,
 		Command: []string{"true"}, Dir: t.TempDir(),
-		Resources: tool.Resources{CPU: 1, Memory: "64Mi"},
+		Resources: &tool.Resources{CPU: 1, Memory: "64Mi"},
 		Ingress: &tool.Ingress{
 			Healthcheck: &tool.Healthcheck{Path: "/", Timeout: "0:00:05"},
 		},

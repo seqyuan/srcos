@@ -882,7 +882,7 @@ func TestUnitRenewOnlyWhenDue(t *testing.T) {
 	// The tool declares memory, so a renewal must repeat h_vmem: `qalter -l`
 	// replaces the resource list and the scheduler refuses to drop a consumable
 	// a running job already holds (observed on a real cluster).
-	tl := &tool.Tool{Resources: tool.Resources{CPU: 4, Memory: "8Gi", Walltime: "1:00:00"}}
+	tl := &tool.Tool{Resources: &tool.Resources{CPU: 4, Memory: "8Gi", Walltime: "1:00:00"}}
 
 	// Far from the ceiling: no qalter.
 	if did, err := b.UnitRenew(context.Background(), inst, tl); err != nil || did {
