@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/seqyuan/srcos/internal/flow"
 	"github.com/seqyuan/srcos/internal/grant"
 	"github.com/seqyuan/srcos/internal/job"
+	"github.com/seqyuan/srcos/internal/portpool"
 	"github.com/seqyuan/srcos/internal/route"
 	"github.com/seqyuan/srcos/internal/runtime"
 	"github.com/seqyuan/srcos/internal/tool"
@@ -196,6 +198,12 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T, policy *grant.Policy) *fixture {
+	return newFixtureBackend(t, policy, &fakeBackend{})
+}
+
+// newFixtureBackend is newFixture with a chosen local backend, so service
+// lifecycle tests can use a fake that publishes a real HTTP endpoint.
+func newFixtureBackend(t *testing.T, policy *grant.Policy, backend runtime.Backend) *fixture {
 	t.Helper()
 	configDir := t.TempDir()
 	writeUser(t, configDir, "alice")
@@ -236,14 +244,18 @@ expose:
 		t.Fatal(err)
 	}
 
-	fb := &fakeBackend{}
+	fb, _ := backend.(*fakeBackend)
 	newRunner := func(user string) (*runtime.Runner, error) {
-		return runtime.NewRunner(runtime.Options{
+		r := runtime.NewRunner(runtime.Options{
 			ConfigDir: configDir,
 			ToolsDir:  toolsDir,
 			User:      user,
-			Backends:  map[string]runtime.Backend{"local": fb},
-		}), nil
+			Backends:  map[string]runtime.Backend{"local": backend},
+		})
+		// Service starts need a port pool; a fresh range per fixture keeps
+		// parallel packages from colliding.
+		r.SetPorts(portpool.New(24300, 24340))
+		return r, nil
 	}
 	c := New(Options{
 		ConfigDir: configDir,
@@ -1015,5 +1027,166 @@ func TestSubmitFillsDefaultOutputs(t *testing.T) {
 	}
 	if len(rec.Outputs) != 1 || rec.Outputs[0] != "/workspace/out/out" {
 		t.Fatalf("record outputs = %v, want the default", rec.Outputs)
+	}
+}
+
+// serviceFake is a local backend that "starts" an httptest server: enough for
+// the service lifecycle (endpoint + healthcheck + stop) without python.
+type serviceFake struct {
+	mu     sync.Mutex
+	starts int
+	srv    *httptest.Server
+}
+
+func newServiceFake(t *testing.T) *serviceFake {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	t.Cleanup(srv.Close)
+	return &serviceFake{srv: srv}
+}
+
+func (b *serviceFake) Name() string { return "local" }
+
+func (b *serviceFake) Start(ctx context.Context, req runtime.StartRequest) (runtime.Handle, error) {
+	b.mu.Lock()
+	b.starts++
+	b.mu.Unlock()
+	target, err := route.ParseTarget(strings.TrimPrefix(b.srv.URL, "http://"))
+	if err != nil {
+		return nil, err
+	}
+	return &serviceFakeHandle{target: target, done: make(chan struct{})}, nil
+}
+
+func (b *serviceFake) count() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.starts
+}
+
+type serviceFakeHandle struct {
+	target route.Target
+	done   chan struct{}
+	once   sync.Once
+}
+
+func (h *serviceFakeHandle) Ref() string { return "fake-service" }
+func (h *serviceFakeHandle) Wait(ctx context.Context) runtime.ExitStatus {
+	<-h.done
+	return runtime.ExitStatus{Code: 0}
+}
+func (h *serviceFakeHandle) Stop(ctx context.Context) error {
+	h.once.Do(func() { close(h.done) })
+	return nil
+}
+func (h *serviceFakeHandle) Alive() bool {
+	select {
+	case <-h.done:
+		return false
+	default:
+		return true
+	}
+}
+func (h *serviceFakeHandle) Endpoint() (route.Target, bool) { return h.target, true }
+func (h *serviceFakeHandle) WantEndpoint() bool             { return true }
+func (h *serviceFakeHandle) Command() []string              { return []string{"fake"} }
+func (h *serviceFakeHandle) Limiter() string                { return "fake" }
+
+// TestServiceLifecycleNoOpReplaceRestart pins ADR-033 end to end at the
+// execute layer: identical start is a no-op (no second process), a different
+// submission conflicts without replace, explicit replace and restart both
+// stop-then-start under the same deterministic instance id, and restart
+// rebuilds the recorded resources.
+func TestServiceLifecycleNoOpReplaceRestart(t *testing.T) {
+	sf := newServiceFake(t)
+	f := newFixtureBackend(t, allowAll(t), sf)
+	rec := audit.New(config.DataDir(f.configDir))
+	f.opts.Audit = rec
+	defer rec.Close()
+	ident := tokenIdentity(t, "alice", []agenttoken.Scope{agenttoken.ScopeSubmit}, nil)
+	ctx := context.Background()
+
+	first, err := f.StartService(ctx, ident, StartServiceRequest{Tool: "web"})
+	if err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+	if first.State != "running" || sf.count() != 1 {
+		t.Fatalf("first = %+v, starts = %d", first, sf.count())
+	}
+
+	// Identical submission: no-op, the live process is untouched.
+	again, err := f.StartService(ctx, ident, StartServiceRequest{Tool: "web"})
+	if err != nil || !again.NoOp || again.InstanceID != first.InstanceID {
+		t.Fatalf("same-param start = %+v (%v), want a no-op returning the same instance", again, err)
+	}
+	if sf.count() != 1 {
+		t.Fatalf("a no-op started a second process (starts = %d)", sf.count())
+	}
+
+	// Different resources without replace: conflict, and the live process survives.
+	_, err = f.StartService(ctx, ident, StartServiceRequest{Tool: "web", Resources: &tool.Resources{Memory: "512Mi"}})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("different-param start = %v, want ErrConflict", err)
+	}
+	if sf.count() != 1 {
+		t.Fatalf("a conflict killed the live instance (starts = %d)", sf.count())
+	}
+
+	// Explicit replace: stop old, start new, same deterministic id.
+	repl, err := f.StartService(ctx, ident, StartServiceRequest{Tool: "web", Resources: &tool.Resources{Memory: "512Mi"}, Replace: true})
+	if err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	if repl.InstanceID != first.InstanceID || sf.count() != 2 {
+		t.Fatalf("replace = %+v, starts = %d", repl, sf.count())
+	}
+
+	// Restart: explicit new process even though the params are identical, and
+	// the recorded resources (512Mi) are restored, not the tool default.
+	rs, err := f.RestartService(ctx, ident, "web")
+	if err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	if rs.InstanceID != first.InstanceID || sf.count() != 3 {
+		t.Fatalf("restart = %+v, starts = %d", rs, sf.count())
+	}
+	saved, err := runtime.LoadInstance(runtime.InstancePath(f.configDir, rs.InstanceID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.RequestedMemory != "512Mi" {
+		t.Fatalf("restart lost the recorded resources: %q", saved.RequestedMemory)
+	}
+
+	// Restart without a record: not found, with the "start it first" hint.
+	if _, err := f.RestartService(ctx, ident, "other"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("restart without record = %v, want ErrNotFound", err)
+	}
+
+	// The audit trail distinguishes the three verbs. The refused conflict is
+	// itself recorded (a denied instance.started), so started = first + replace
+	// + the deny.
+	for action, want := range map[string]int{"instance.started": 3, "instance.start_noop": 1, "instance.restarted": 1} {
+		events, err := audit.Query(config.DataDir(f.configDir), audit.Filter{Action: action})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != want {
+			t.Fatalf("audit %s = %d events, want %d", action, len(events), want)
+		}
+		if action == "instance.restarted" && events[0].Refs["restart_of"] != first.InstanceID {
+			t.Fatalf("restart audit lost restart_of: %+v", events[0].Refs)
+		}
+		if action == "instance.started" {
+			denies := 0
+			for _, ev := range events {
+				if ev.Decision == audit.Deny {
+					denies++
+				}
+			}
+			if denies != 1 {
+				t.Fatalf("the conflict must be recorded as one deny, got %d", denies)
+			}
+		}
 	}
 }

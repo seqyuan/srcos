@@ -66,6 +66,9 @@ var (
 	// ErrUnavailable: this deployment has no such subsystem (no tool directory,
 	// no flow directory, no runner).
 	ErrUnavailable = errors.New("not configured on this host")
+	// ErrConflict: the request is well-formed but a live instance is running a
+	// different submission and the caller did not ask to replace it (ADR-033).
+	ErrConflict = errors.New("conflict")
 )
 
 // Grants is the authorization policy as the write path needs it: "may this user
@@ -686,6 +689,14 @@ type StartServiceRequest struct {
 	// exactly as for a task: a service holds its resources for as long as it
 	// runs, so the user may want to shrink one that is too hungry.
 	Resources *tool.Resources `json:"resources,omitempty"`
+	// Replace asks to stop a live predecessor even when the submission differs
+	// (ADR-033). Without it, a different submission against a live instance is
+	// a conflict, not a silent kill; an identical submission is always a no-op.
+	Replace bool `json:"replace,omitempty"`
+	// restartOf, when set, marks this start as an explicit restart of that
+	// instance: audit only (instance.restarted + restart_of). RestartService
+	// sets it after rebuilding the submission from the record.
+	restartOf string
 }
 
 // StartServiceResult is a service that has been started. State is running when
@@ -699,6 +710,9 @@ type StartServiceResult struct {
 	Error      string `json:"error,omitempty"`
 	RoutePath  string `json:"routePath,omitempty"`
 	Endpoint   string `json:"endpoint,omitempty"`
+	// NoOp reports that the identical submission was already running and the
+	// existing instance was returned untouched (ADR-033).
+	NoOp bool `json:"noOp,omitempty"`
 }
 
 // StartService instantiates a long-running service tool for the caller.
@@ -713,21 +727,37 @@ type StartServiceResult struct {
 //   - the aggregate quota still applies (a service holds its resources for as
 //     long as it runs).
 //
-// A service is one live instance per (user, tool), so a live predecessor is
-// stopped first — the same converge-on-one-service rule `svc start` uses —
-// which also frees the quota slot the replacement needs. The runner is the
-// gateway's own (via Supervisor.ForUser): a second runner would hand the same
-// port to two instances.
+// A service is one live instance per (user, tool). What a start means against
+// a live predecessor is decided by runtime.DecideStart (ADR-033): identical
+// submission → no-op, different submission → 409 unless replace=true, and
+// replace → stop old, start new (the converge-on-one rule, which also frees
+// the quota slot the replacement needs). The runner is the gateway's own (via
+// Supervisor.ForUser): a second runner would hand the same port to two
+// instances.
 func (c *Controller) StartService(ctx context.Context, ident agenttoken.Identity, req StartServiceRequest) (res *StartServiceResult, err error) {
 	toolID := strings.TrimSpace(req.Tool)
 	var t *tool.Tool
+	noOp := false
 	defer func() {
-		ev := audit.NewEvent(ident.AuditActor(), "instance.started").
+		action := "instance.started"
+		if req.restartOf != "" {
+			action = "instance.restarted"
+		} else if noOp {
+			action = "instance.start_noop"
+		}
+		ev := audit.NewEvent(ident.AuditActor(), action).
 			WithTarget("tool", toolID, versionOf(t)).
 			WithDigest(digestOf(t)).
 			WithParams(req.Params)
+		refs := map[string]string{}
 		if res != nil {
-			ev = ev.WithRefs(map[string]string{"instance": res.InstanceID})
+			refs["instance"] = res.InstanceID
+		}
+		if req.restartOf != "" {
+			refs["restart_of"] = req.restartOf
+		}
+		if len(refs) > 0 {
+			ev = ev.WithRefs(refs)
 		}
 		c.recordAudit(ev, err)
 	}()
@@ -784,8 +814,28 @@ func (c *Controller) StartService(ctx context.Context, ident agenttoken.Identity
 	// under the per-(user,tool) start lock taken above.
 	c.mu.Lock()
 	prevPath := runtime.InstancePath(c.opts.ConfigDir, runtime.InstanceID(ident.User, t.ID, ""))
-	if prev, lerr := runtime.LoadInstance(prevPath); lerr == nil && !prev.State.Terminal() {
-		_ = runner.StopService(ctx, prev)
+	prev, _ := runtime.LoadInstance(prevPath)
+	switch runtime.DecideStart(prev, j, t, req.Replace) {
+	case runtime.StartNoOp:
+		c.mu.Unlock()
+		noOp = true
+		return &StartServiceResult{
+			InstanceID: prev.ID,
+			Tool:       t.ID,
+			State:      string(prev.State),
+			Error:      prev.Error,
+			RoutePath:  prev.RoutePath,
+			Endpoint:   prev.Endpoint,
+			NoOp:       true,
+		}, nil
+	case runtime.StartConflict:
+		c.mu.Unlock()
+		return nil, fmt.Errorf("%w: %s already has a live instance running with different parameters; "+
+			"pass replace=true to replace it, or restart it unchanged via POST /api/tools/%s/restart", ErrConflict, t.ID, t.ID)
+	case runtime.StartReplace:
+		if prev != nil && !prev.State.Terminal() {
+			_ = runner.StopService(ctx, prev)
+		}
 	}
 	reservation, qerr := c.admit(ident.User, t, j, runtime.InstanceID(ident.User, t.ID, ""))
 	if qerr != nil {
@@ -816,6 +866,36 @@ func (c *Controller) StartService(ctx context.Context, ident agenttoken.Identity
 		RoutePath:  inst.RoutePath,
 		Endpoint:   inst.Endpoint,
 	}, nil
+}
+
+// RestartService replaces a service's process with a fresh one built from its
+// recorded submission (ADR-033). The record is the platform-owned authority
+// (ADR-030): restart never reads the tool-writable workspace. It is an
+// explicit request for a new process, so it replaces even when the parameters
+// are identical — unlike a plain start, which would no-op. A stopped instance
+// can be restarted too ("start it again with the last parameters"); without
+// a record there is nothing to rebuild, and the caller is told to start first.
+func (c *Controller) RestartService(ctx context.Context, ident agenttoken.Identity, toolID string) (*StartServiceResult, error) {
+	toolID = strings.TrimSpace(toolID)
+	if toolID == "" {
+		return nil, fmt.Errorf("%w: tool is required", ErrBadRequest)
+	}
+	prev, err := runtime.LoadInstance(runtime.InstancePath(c.opts.ConfigDir, runtime.InstanceID(ident.User, toolID, "")))
+	if err != nil {
+		return nil, fmt.Errorf("%w: no instance record for %s; start it first", ErrNotFound, toolID)
+	}
+	j := runtime.JobFromRecord(prev)
+	// Authorization, validation and quota are re-applied by StartService — a
+	// restart is a start, not a way around them.
+	return c.StartService(ctx, ident, StartServiceRequest{
+		Tool:      toolID,
+		Name:      j.Name,
+		Params:    j.Params,
+		Tags:      j.Tags,
+		Resources: j.Resources,
+		Replace:   true,
+		restartOf: prev.ID,
+	})
 }
 
 // ─────────────────────────────────────────────────────────────────────────

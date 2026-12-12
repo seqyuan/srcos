@@ -622,6 +622,8 @@ func runSvcCmd(args []string) {
 	switch sub {
 	case "start":
 		runSvcStart(args)
+	case "restart":
+		runSvcRestart(args)
 	case "stop":
 		runSvcStop(args)
 	case "list":
@@ -638,9 +640,10 @@ func runSvcCmd(args []string) {
 }
 
 func printSvcUsage() {
-	fmt.Fprintln(os.Stderr, "usage: srcos svc <start|stop|list|reconcile|reap> [options]")
+	fmt.Fprintln(os.Stderr, "usage: srcos svc <start|restart|stop|list|reconcile|reap> [options]")
 	fmt.Fprintln(os.Stderr, "")
-	fmt.Fprintln(os.Stderr, "  start --tool ID [--user U] [--param k=v]   start a service instance")
+	fmt.Fprintln(os.Stderr, "  start --tool ID [--user U] [--param k=v]   start a service instance (same params: no-op)")
+	fmt.Fprintln(os.Stderr, "  restart --tool ID [--user U]               restart it from its recorded parameters")
 	fmt.Fprintln(os.Stderr, "  stop --tool ID [--user U]                  stop it")
 	fmt.Fprintln(os.Stderr, "  list                                       service instances and routes")
 	fmt.Fprintln(os.Stderr, "  reconcile                                  adopt live instances / settle dead ones")
@@ -653,6 +656,7 @@ func runSvcStart(args []string) {
 	fs := newFlagSet("svc start")
 	jf := newJobFlags(fs)
 	jf.register(fs)
+	replace := fs.Bool("replace", false, "replace a live instance even when the parameters differ")
 	var positional []string
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: srcos svc start --tool ID [--param k=v ...] [--sandbox none|bwrap]")
@@ -689,10 +693,19 @@ func runSvcStart(args []string) {
 		fatalf("%v", err)
 	}
 
-	// An existing live instance is replaced, not leaked: starting twice should
-	// converge on one service, matching "one live instance per (user, tool)".
-	if prev, err := runtime.LoadInstance(runtime.InstancePath(*jf.configDir, runtime.InstanceID(user, t.ID, ""))); err == nil {
-		if !prev.State.Terminal() {
+	// One decision for all three start paths (ADR-033): identical params are a
+	// no-op, a different submission needs --replace, and only then is the live
+	// predecessor stopped (converge on one instance per (user, tool)).
+	prev, _ := runtime.LoadInstance(runtime.InstancePath(*jf.configDir, runtime.InstanceID(user, t.ID, "")))
+	switch runtime.DecideStart(prev, j, t, *replace) {
+	case runtime.StartNoOp:
+		fmt.Printf("already running with identical parameters: %s (no restart)\n", prev.ID)
+		printInstance(prev)
+		return
+	case runtime.StartConflict:
+		fatalf("a live instance of %s is running with different parameters; pass --replace to replace it, or use `srcos svc restart` to restart it unchanged", t.ID)
+	case runtime.StartReplace:
+		if prev != nil && !prev.State.Terminal() {
 			fmt.Printf("stopping the previous instance (%s)\n", prev.State)
 			_ = runner.StopService(context.Background(), prev)
 		}
@@ -712,6 +725,67 @@ func runSvcStart(args []string) {
 	if n := routes.Len(); n > 0 {
 		fmt.Printf("routes   %d live\n", n)
 	}
+}
+
+// runSvcRestart restarts a service from its recorded submission (ADR-033):
+// the record is the platform-owned authority, not anything in the workspace.
+// It is an explicit request for a new process, so it replaces even when the
+// parameters are identical. Like svc start, this operator path does not go
+// through execute.admit (the CLI quota override registered in the plan §7).
+func runSvcRestart(args []string) {
+	fs := newFlagSet("svc restart")
+	configDir := configDirFlag(fs)
+	toolsDir := fs.String("tools-dir", "", "tool package root")
+	userFlag := fs.String("user", "", "SRCOS registered user")
+	toolID := fs.String("tool", "", "tool id (required)")
+	var positional []string
+	fs.Usage = func() { fmt.Fprintln(os.Stderr, "usage: srcos svc restart --tool ID [--user U]") }
+	parseFlagsLoose(fs, args, &positional)
+
+	if strings.TrimSpace(*toolID) == "" {
+		fatalf("--tool is required")
+	}
+	t, root := mustLoadTool(*toolsDir, *configDir, *toolID)
+	user := resolveUser(*userFlag)
+	if err := checkUserExists(*configDir, user); err != nil {
+		fatalf("%v", err)
+	}
+	if t.Kind != tool.KindService {
+		fatalf("tool %s is kind %s; only services restart (tasks rerun with `job run --force`)", t.ID, t.Kind)
+	}
+	if err := checkGrant(*configDir, user, t.ID); err != nil {
+		fatalf("%v", err)
+	}
+	inst, err := runtime.LoadInstance(runtime.InstancePath(*configDir, runtime.InstanceID(user, t.ID, "")))
+	if err != nil {
+		fatalf("no service instance for %s/%s; start it first: %v", user, t.ID, err)
+	}
+	j := runtime.JobFromRecord(inst)
+	if err := job.Validate(j, t); err != nil {
+		fatalf("the recorded submission no longer validates against the tool: %v", err)
+	}
+	runner, _, err := buildRunner(*configDir, root, user, nil)
+	if err != nil {
+		fatalf("%v", err)
+	}
+	if !inst.State.Terminal() {
+		fmt.Printf("stopping the previous instance (%s)\n", inst.State)
+		_ = runner.StopService(context.Background(), inst)
+	}
+	newInst, err := runner.StartService(context.Background(), t, j)
+	if err != nil {
+		fatalf("%v", err)
+	}
+	cliAudit(*configDir, operatorActor(), "instance.restarted", "instance", newInst.ID, map[string]any{
+		"tool":       t.ID,
+		"owner":      user,
+		"restart_of": inst.ID,
+	})
+	printInstance(newInst)
+	if newInst.State != runtime.StateRunning {
+		os.Exit(1)
+	}
+	fmt.Printf("\nroute    http://<gateway>/%s\n", strings.TrimPrefix(newInst.RoutePath, "/"))
 }
 
 func runSvcStop(args []string) {

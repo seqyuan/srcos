@@ -50,6 +50,10 @@ func ErrorStatus(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, execute.ErrUnavailable):
 		return http.StatusServiceUnavailable
+	case errors.Is(err, execute.ErrConflict):
+		// A live service runs a different submission and the caller did not
+		// agree to replace it (ADR-033).
+		return http.StatusConflict
 	case errors.Is(err, inspect.ErrBadRequest):
 		return http.StatusBadRequest
 	case errors.Is(err, inspect.ErrForbidden):

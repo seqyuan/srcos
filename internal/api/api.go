@@ -254,6 +254,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) bool {
 			return true
 		}
 		h.handleStartService(w, r, ident, id)
+	// Restart is the same write class: submit scope + allowlist, decided in
+	// execute (ADR-033).
+	case strings.HasPrefix(path, "/api/tools/") && r.Method == http.MethodPost && strings.HasSuffix(path, "/restart"):
+		id, ok := restartServiceID(path)
+		if !ok {
+			writeJSON(w, 404, map[string]string{"error": "not found"})
+			return true
+		}
+		h.handleRestartService(w, r, ident, id)
 	case strings.HasPrefix(path, "/api/tools/") && r.Method == "GET":
 		h.handleDescribeTool(w, username, strings.TrimPrefix(path, "/api/tools/"))
 	case path == "/api/paths" && r.Method == "GET":

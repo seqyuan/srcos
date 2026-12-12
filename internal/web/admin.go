@@ -101,7 +101,7 @@ func adminStartServiceForm(data AdminData) string {
 	}
 	b.WriteString(`</select>`)
 	b.WriteString(`<button type="button" class="adm-btn primary" onclick="admStartService(this)">启动服务</button>`)
-	b.WriteString(`<span class="adm-hint-inline">以该用户身份启动一个实例（等价于 <span class="mono">srcos svc start --user</span>）；该用户必须已有该工具的 Grant；已存在则先停后起。</span>`)
+	b.WriteString(`<span class="adm-hint-inline">以该用户身份启动一个实例（等价于 <span class="mono">srcos svc start --user --replace</span>）；该用户必须已有该工具的 Grant；已存在则先停后起。</span>`)
 	b.WriteString(`</form>`)
 	return b.String()
 }
@@ -510,8 +510,8 @@ function admStartService(btn) {
   var form = btn.closest('.adm-start');
   var user = form.querySelector('[name=user]').value;
   var tool = form.querySelector('[name=tool]').value;
-  if (!confirm('以 ' + user + ' 的身份启动 ' + tool + '？')) { return; }
-  admFetch('POST', '/api/admin/instances', {user: user, tool: tool}, '服务已启动');
+  if (!confirm('以 ' + user + ' 的身份启动 ' + tool + '？若已有运行中的实例，将被替换。')) { return; }
+  admFetch('POST', '/api/admin/instances', {user: user, tool: tool, replace: true}, '服务已启动');
 }
 function admApproveRequest(id) {
   if (!confirm('批准 ' + id + '？将立即写入一条 grant，授权马上生效。')) { return; }

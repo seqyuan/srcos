@@ -235,8 +235,9 @@ func (h *Handler) adminStartInstance(w http.ResponseWriter, r *http.Request, use
 		return
 	}
 	var body struct {
-		User string `json:"user"`
-		Tool string `json:"tool"`
+		User    string `json:"user"`
+		Tool    string `json:"tool"`
+		Replace bool   `json:"replace"`
 	}
 	if err := parseBody(r, &body); err != nil {
 		writeBodyError(w, err)
@@ -279,10 +280,28 @@ func (h *Handler) adminStartInstance(w http.ResponseWriter, r *http.Request, use
 	// execute.Controller path.
 	unlock := runner.LockStart(user, t.ID)
 	defer unlock()
-	// Starting twice should converge on one live service, the same way
-	// `srcos svc start` does: stop the previous one first, don't leak it.
-	if prev, lerr := runtime.LoadInstance(runtime.InstancePath(h.opts.ConfigDir, runtime.InstanceID(user, t.ID, ""))); lerr == nil {
-		if !prev.State.Terminal() {
+	// The same decision as the self-service path (ADR-033), so "same params is
+	// a no-op" holds here too. The admin console starts with defaults (nil job
+	// compares as the empty submission); the console's button is an explicit
+	// operator act and sends replace=true, preserving the converge-on-one
+	// behavior operators expect. An API caller that omits replace gets the
+	// safe semantics: no-op when identical, 409 when different.
+	prev, _ := runtime.LoadInstance(runtime.InstancePath(h.opts.ConfigDir, runtime.InstanceID(user, t.ID, "")))
+	switch runtime.DecideStart(prev, nil, t, body.Replace) {
+	case runtime.StartNoOp:
+		h.auditChange(r, agenttoken.HumanIdentity(username), "instance.start_noop", "instance", prev.ID, map[string]any{
+			"tool":  t.ID,
+			"owner": user,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"instance": inspect.ViewOfInstance(prev), "noOp": true})
+		return
+	case runtime.StartConflict:
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "a live instance is running with different parameters; pass replace=true to replace it",
+		})
+		return
+	case runtime.StartReplace:
+		if prev != nil && !prev.State.Terminal() {
 			_ = runner.StopService(r.Context(), prev)
 		}
 	}

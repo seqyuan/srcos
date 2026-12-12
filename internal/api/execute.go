@@ -27,6 +27,7 @@ type startServiceBody struct {
 	Params    map[string]any    `json:"params"`
 	Tags      map[string]string `json:"tags"`
 	Resources *tool.Resources   `json:"resources"`
+	Replace   bool              `json:"replace"`
 }
 
 // handleStartService instantiates a service tool for the caller.
@@ -54,12 +55,40 @@ func (h *Handler) handleStartService(w http.ResponseWriter, r *http.Request, ide
 		Params:    body.Params,
 		Tags:      body.Tags,
 		Resources: body.Resources,
+		Replace:   body.Replace,
 	})
 	if err != nil {
 		writeJSON(w, ErrorStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)
+}
+
+// handleRestartService replaces a service's process with a fresh one built
+// from its recorded submission (ADR-033). Same authorization as start; the
+// decision and the rebuild live in execute.RestartService.
+func (h *Handler) handleRestartService(w http.ResponseWriter, r *http.Request, ident agenttoken.Identity, id string) {
+	id, ok := cleanID(id, true)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	res, err := h.opts.Execute.RestartService(r.Context(), ident, id)
+	if err != nil {
+		writeJSON(w, ErrorStatus(err), map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
+// restartServiceID extracts the tool id from /api/tools/<id>/restart.
+func restartServiceID(path string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, "/api/tools/")
+	if !ok {
+		return "", false
+	}
+	id, ok := strings.CutSuffix(rest, "/restart")
+	return cleanID(id, ok)
 }
 
 // startServiceID extracts the tool id from /api/tools/<id>/start.
