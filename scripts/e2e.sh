@@ -767,6 +767,22 @@ if [ -n "$UPSTREAM_PORT" ]; then
   grep -rq '"action":"instance.started"' "$AUDDIR" 2>/dev/null || fail "self-service start not audited"
   pass "普通用户可自助启动并访问（$USVC_INST）"
 
+  # ADR-033: same params -> no-op (no second process), different params -> 409,
+  # restart -> a new process under the same deterministic id, audited.
+  RESP2="$(curl -s -w '\n%{http_code}' -b "$CJ" -X POST "$BASE/api/tools/$SVC/start" \
+    -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{}')"
+  [ "$(printf '%s' "$RESP2" | tail -1)" = "201" ] || fail "same-param start failed"
+  contains "$(printf '%s' "$RESP2" | head -1)" '"noOp":true' || fail "same-param start must be a no-op"
+  code3="$(curl -s -o /dev/null -w '%{http_code}' -b "$CJ" -X POST "$BASE/api/tools/$SVC/start" \
+    -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{"resources":{"memory":"1Mi"}}')"
+  [ "$code3" = "409" ] || fail "different-param start = $code3, want 409"
+  RESP4="$(curl -s -w '\n%{http_code}' -b "$CJ" -X POST "$BASE/api/tools/$SVC/restart" \
+    -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{}')"
+  [ "$(printf '%s' "$RESP4" | tail -1)" = "201" ] || fail "restart = $(printf '%s' "$RESP4" | tail -1): $(printf '%s' "$RESP4" | head -1)"
+  contains "$(printf '%s' "$RESP4" | head -1)" "\"instanceId\":\"$USVC_INST\"" || fail "restart must keep the instance id"
+  grep -rq '"action":"instance.restarted"' "$AUDDIR" 2>/dev/null || fail "restart not audited"
+  pass "同参 no-op / 不同参 409 / restart 同 id 且入审计"
+
   # The stop button on the pages uses the cancel endpoint; cover it too.
   code="$(curl -s -o /dev/null -w '%{http_code}' -b "$CJ" -X POST "$BASE/api/jobs/$USVC_INST/cancel" \
     -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{}')"
