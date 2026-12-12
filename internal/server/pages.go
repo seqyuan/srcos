@@ -405,6 +405,12 @@ func (s *Server) dashboardPlatform(username string) web.DashboardPlatform {
 				break
 			}
 		}
+	} else {
+		// Losing the catalogue silently makes the page look like a deployment
+		// with no tools. A read failure here is almost always transient (a
+		// package being written, fd pressure), so the section is omitted — but
+		// the reason has to be findable.
+		log.Printf("[srcos] dashboard tools for %s: %v", username, err)
 	}
 	return p
 }

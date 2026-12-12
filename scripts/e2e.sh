@@ -46,6 +46,38 @@ info()  { printf '\033[36m▸\033[0m %s\n' "$1"; }
 pass()  { printf '\033[32m  ✓\033[0m %s\n' "$1"; }
 step()  { info "[$1] $2"; }
 
+# These scripts run under `set -o pipefail`, which makes `A | grep -q X` a trap:
+# grep exits at the first match, A then fails to write the rest (SIGPIPE /
+# "Failed writing body") and the *pipeline* reports failure even though the text
+# was found. That produced a genuine CI failure and a flaky local step, so every
+# "does this body contain X" check here avoids the pipe entirely.
+
+# contains VAR NEEDLE — substring test on an already-captured body.
+contains() {
+  [[ $1 == *"$2"* ]]
+}
+
+# matches VAR REGEX — regex test on an already-captured body.
+matches() {
+  [[ $1 =~ $2 ]]
+}
+
+# http_contains NEEDLE CURL_ARGS... — fetch, then substring-test the body.
+http_contains() {
+  local needle="$1"; shift
+  local body
+  body="$(curl -fsS "$@")" || return 1
+  contains "$body" "$needle"
+}
+
+# http_matches REGEX CURL_ARGS... — same, for line-anchored checks (^ok).
+http_matches() {
+  local re="$1"; shift
+  local body
+  body="$(curl -fsS "$@")" || return 1
+  [[ $body =~ $re ]]
+}
+
 fail() {
   printf '\033[31m  ✗ %s\033[0m\n' "$1" >&2
   if [ -f "$TMP/gateway.log" ]; then
@@ -530,12 +562,12 @@ code="$(curl -s -o /dev/null -w '%{http_code}' -c "$CJ" -X POST "$BASE/login" \
 case "$code" in 200|302) ;; *) fail "login returned $code" ;; esac
 pass "session login ok"
 
-curl -fsS -b "$CJ" "$BASE/api/resources" | grep -q 'workspace' \
+http_contains 'workspace' -b "$CJ" "$BASE/api/resources" \
   || fail "/api/resources did not list the workspace scope"
 pass "resource roots listed"
 
 ADDR="srcos%3A%2F%2Ffile%2Fworkspace%2Fout%2Fresult.txt%3Ftool%3D$TOOL"
-curl -fsS -b "$CJ" "$BASE/api/resources?src=$ADDR" | grep -q 'result.txt' \
+http_contains 'result.txt' -b "$CJ" "$BASE/api/resources?src=$ADDR" \
   || fail "resource metadata missing result.txt"
 RAW="$(curl -fsS -b "$CJ" "$BASE/api/resources/raw?src=$ADDR")"
 [ "$RAW" = "e2e-ok" ] || fail "raw content = '$RAW' (want 'e2e-ok')"
@@ -564,8 +596,10 @@ AUDDIR="$DATA/audit"
 grep -rq '"action":"submit"' "$AUDDIR" 2>/dev/null || fail "no submit event in the audit stream"
 grep -rq '"action":"scope"' "$AUDDIR" 2>/dev/null || fail "no scope denial in the audit stream"
 grep -rq '"action":"instance.done"' "$AUDDIR" 2>/dev/null || fail "no instance.done (lifecycle) in the audit stream"
-"$BIN" audit list -d "$CFG" | grep -q 'submit' || fail "srcos audit list read nothing"
-"$BIN" audit verify -d "$CFG" | grep -q '^ok' || fail "audit hash chain does not verify"
+AUDIT_LIST="$("$BIN" audit list -d "$CFG")"
+contains "$AUDIT_LIST" 'submit' || fail "srcos audit list read nothing"
+AUDIT_VERIFY="$("$BIN" audit verify -d "$CFG")"
+contains "$AUDIT_VERIFY" 'ok' || fail "audit hash chain does not verify"
 pass "submit allow + scope deny + instance.done recorded, readable, chain verifies"
 
 # ── 10. 管理端审计页 / API（仅管理员）──────────────────────────────
@@ -576,13 +610,13 @@ code="$(curl -s -o /dev/null -w '%{http_code}' -c "$CJ2" -X POST "$BASE/login" \
   --data-urlencode "password=$PASSWORD")"
 case "$code" in 200|302) ;; *) fail "admin login returned $code" ;; esac
 
-curl -fsS -b "$CJ2" "$BASE/api/admin/audit?decision=deny" | grep -q '"decision":"deny"' \
+http_contains '"decision":"deny"' -b "$CJ2" "$BASE/api/admin/audit?decision=deny" \
   || fail "/api/admin/audit did not return the denial"
 pass "admin audit API returns the denial"
 
-curl -fsS -b "$CJ2" "$BASE/admin/audit?decision=deny" | grep -q '审计流' \
+http_contains '审计流' -b "$CJ2" "$BASE/admin/audit?decision=deny" \
   || fail "/admin/audit page did not render"
-curl -fsS -b "$CJ2" "$BASE/admin/audit" | grep -q '链校验通过' \
+http_contains '链校验通过' -b "$CJ2" "$BASE/admin/audit" \
   || fail "/admin/audit did not report a verified chain"
 pass "admin audit page renders, chain verified"
 
@@ -645,7 +679,7 @@ code="$(curl -s -o /dev/null -w '%{http_code}' -b "$CJ" -X POST "$BASE/api/reque
 [ "$code" = "400" ] || fail "already-granted request = $code, want 400"
 
 # The admin sees it pending, and a non-admin cannot read the queue.
-curl -fsS -b "$CJ2" "$BASE/api/admin/requests?state=pending" | grep -q "$REQ_ID" \
+http_contains "$REQ_ID" -b "$CJ2" "$BASE/api/admin/requests?state=pending" \
   || fail "admin does not see the pending request"
 code="$(curl -s -o /dev/null -w '%{http_code}' -b "$CJ" "$BASE/api/admin/requests")"
 [ "$code" = "403" ] || fail "non-admin request queue = $code, want 403"
@@ -654,7 +688,7 @@ code="$(curl -s -o /dev/null -w '%{http_code}' -b "$CJ" "$BASE/api/admin/request
 code="$(curl -s -o /dev/null -w '%{http_code}' -b "$CJ2" -X POST "$BASE/api/admin/requests/$REQ_ID/approve" \
   -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{}')"
 [ "$code" = "200" ] || fail "approve = $code, want 200"
-curl -fsS -b "$CJ" "$BASE/api/tools" | grep -q "\"id\":\"$ASK\"" \
+http_contains "\"id\":\"$ASK\"" -b "$CJ" "$BASE/api/tools" \
   || fail "approved tool is still not visible to alice"
 grep -rq '"action":"request.create"' "$AUDDIR" 2>/dev/null || fail "request.create not audited"
 grep -rq '"action":"request.approve"' "$AUDDIR" 2>/dev/null || fail "request.approve not audited"
@@ -725,7 +759,7 @@ if [ -n "$UPSTREAM_PORT" ]; then
   [ "$code" = "201" ] || fail "user start service = $code: $(printf '%s' "$RESP" | head -1)"
   USVC_INST="$(printf '%s' "$RESP" | head -1 | grep -o '"instanceId":"[^"]*"' | head -1 | cut -d'"' -f4)"
   [ -n "$USVC_INST" ] || fail "could not read the instance id from the start response"
-  printf '%s' "$RESP" | head -1 | grep -q '"state":"running"' \
+  contains "$(printf '%s' "$RESP" | head -1)" '"state":"running"' \
     || fail "self-service start did not report running: $(printf '%s' "$RESP" | head -1)"
   code="$(curl -s -o /dev/null -w '%{http_code}' -b "$CJ" "$BASE/proxy/$USER_NAME/$SVC/")"
   [ "$code" = "200" ] || fail "self-started service = $code, want 200"
@@ -809,24 +843,24 @@ pass "one job.json, provided script ran, succeeded ($SINST)"
 step 18 "GET /api/jobs/<id> 与 /artifacts"
 STATUS_JSON="$(curl -fsS -b "$CJ" "$BASE/api/jobs/$SINST")" \
   || fail "status endpoint failed"
-printf '%s' "$STATUS_JSON" | grep -q '"state":"succeeded"' \
+contains "$STATUS_JSON" '"state":"succeeded"' \
   || fail "status is not succeeded: $STATUS_JSON"
-printf '%s' "$STATUS_JSON" | grep -q '"exitCode":0' \
+contains "$STATUS_JSON" '"exitCode":0' \
   || fail "status has no exitCode 0: $STATUS_JSON"
-printf '%s' "$STATUS_JSON" | grep -q "\"artifacts\":\"/api/jobs/$SINST/artifacts\"" \
+contains "$STATUS_JSON" "\"artifacts\":\"/api/jobs/$SINST/artifacts\"" \
   || fail "status links are missing the artifacts endpoint: $STATUS_JSON"
 pass "status JSON answers state/exitCode/links"
 
 ARTS_JSON="$(curl -fsS -b "$CJ" "$BASE/api/jobs/$SINST/artifacts")" \
   || fail "artifacts endpoint failed"
-printf '%s' "$ARTS_JSON" | grep -q '"path":"/workspace/out"' \
+contains "$ARTS_JSON" '"path":"/workspace/out"' \
   || fail "artifacts missing /workspace/out: $ARTS_JSON"
-printf '%s' "$ARTS_JSON" | grep -q '"exists":true' \
+contains "$ARTS_JSON" '"exists":true' \
   || fail "artifact is not reported as existing: $ARTS_JSON"
-printf '%s' "$ARTS_JSON" | grep -q "srcos://file/workspace/out?tool=$SCRIPT_TOOL" \
+contains "$ARTS_JSON" "srcos://file/workspace/out?tool=$SCRIPT_TOOL" \
   || fail "artifact has no viewer address: $ARTS_JSON"
 # The old log endpoint keeps working alongside the new ones.
-curl -fsS -b "$CJ" "$BASE/api/jobs/$SINST/logs" | grep -q 'script-submit-ok' \
+http_contains 'script-submit-ok' -b "$CJ" "$BASE/api/jobs/$SINST/logs" \
   || fail "log endpoint stopped working"
 pass "artifacts carry exists + srcos:// addr; /logs unchanged"
 
@@ -858,9 +892,9 @@ if [ "$SANDBOX" = "bwrap" ]; then
 step 20 "type: path + /api/paths 的 storage 闭包"
 PATHS_JSON="$(curl -fsS -b "$CJ" "$BASE/api/paths?tool=$PATH_TOOL&input=input_dir")" \
   || fail "/api/paths failed"
-printf '%s' "$PATHS_JSON" | grep -q '"path":"/data"' \
+contains "$PATHS_JSON" '"path":"/data"' \
   || fail "path listing did not start at /data: $PATHS_JSON"
-printf '%s' "$PATHS_JSON" | grep -q '"name":"ref"' \
+contains "$PATHS_JSON" '"name":"ref"' \
   || fail "path listing is missing ref/: $PATHS_JSON"
 
 RESP="$(curl -s -w '\n%{http_code}' -b "$CJ" -X POST "$BASE/api/jobs" \
@@ -901,25 +935,26 @@ grep -q '^state: interrupted' "$DATA/flows/$USER_NAME/runs/e2e-run-interrupted/f
   || fail "the orphaned flow run was not marked interrupted"
 grep -q 'flow resume' "$DATA/flows/$USER_NAME/runs/e2e-run-interrupted/flowrun.yaml" \
   || fail "the interrupted flow run has no recovery hint"
-"$BIN" flow status -d "$CFG" --tools-dir "$TOOLS" --user "$USER_NAME" | grep -q 'interrupted' \
-  || fail "flow status does not show the interrupted run"
+FLOW_STATUS="$("$BIN" flow status -d "$CFG" --tools-dir "$TOOLS" --user "$USER_NAME")"
+contains "$FLOW_STATUS" 'interrupted' || fail "flow status does not show the interrupted run"
 pass "orphaned flow run marked interrupted with a resume hint"
 
 # ── 22. 运维面：healthz / readyz / metrics ─────────────────────
 step 22 "healthz / readyz / metrics（无需认证）"
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/-/healthz")" = "200" ] \
   || fail "/-/healthz is not 200"
-curl -fsS "$BASE/-/healthz" | grep -q '^ok' || fail "/-/healthz body"
-curl -fsS -D - -o /dev/null "$BASE/-/healthz" | grep -qi '^X-Request-ID:' \
-  || fail "/-/healthz has no X-Request-ID"
+http_matches '^ok' "$BASE/-/healthz" || fail "/-/healthz body"
+curl -fsS -D - -o /dev/null "$BASE/-/healthz" >/dev/null 2>&1 || true
+curl -fsS -D "$TMP/hz-headers" -o /dev/null "$BASE/-/healthz"
+grep -qi '^X-Request-ID:' "$TMP/hz-headers" || fail "/-/healthz has no X-Request-ID"
 [ "$(curl -fsS -D - -o /dev/null -H 'X-Request-ID: e2e-trace-1' "$BASE/-/healthz" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-request-id"{print $2}')" = "e2e-trace-1" ] \
   || fail "a valid X-Request-ID was not echoed"
 READY_JSON="$(curl -fsS "$BASE/-/readyz")" || fail "/-/readyz is not 200"
-printf '%s' "$READY_JSON" | grep -q '"ready":true' || fail "readyz is not ready: $READY_JSON"
+contains "$READY_JSON" '"ready":true' || fail "readyz is not ready: $READY_JSON"
 METRICS="$(curl -fsS "$BASE/-/metrics")" || fail "/-/metrics is not 200"
-printf '%s' "$METRICS" | grep -qx 'srcos_up 1' || fail "metrics has no srcos_up line"
-printf '%s' "$METRICS" | grep -q 'srcos_build_info' || fail "metrics has no build info"
-printf '%s' "$METRICS" | grep -qx 'srcos_instances{state="succeeded"} [0-9]*' || fail "metrics has no instance states"
+contains "$METRICS" 'srcos_up 1' || fail "metrics has no srcos_up line"
+contains "$METRICS" 'srcos_build_info' || fail "metrics has no build info"
+matches "$METRICS" 'srcos_instances\{state="succeeded"\} [0-9]+' || fail "metrics has no instance states"
 pass "healthz/readyz/metrics answer without a session"
 
 # ── 23. srcos doctor（离线自检）────────────────────────────────
@@ -959,25 +994,23 @@ pass "reconcile 先打印结果，再报错并退出非零"
 
 # ── 25. job list 的 --user/--tool 真的过滤 ─────────────────────
 step 25 "job list --user/--tool 真的过滤"
-"$BIN" job list -d "$CFG" --user "$USER_NAME" --tool "$TOOL" | grep -q "$INSTANCE" \
-  || fail "--user/--tool 把目标实例过滤掉了"
-"$BIN" job list -d "$CFG" --user nobody-here | grep -q 'no instances match' \
-  || fail "--user 没有生效（不存在的用户仍列出了实例）"
-"$BIN" job list -d "$CFG" --tool ghost-tool | grep -q 'no instances match' \
-  || fail "--tool 没有生效"
+JOB_LIST="$("$BIN" job list -d "$CFG" --user "$USER_NAME" --tool "$TOOL")"
+contains "$JOB_LIST" "$INSTANCE" || fail "--user/--tool 把目标实例过滤掉了"
+contains "$("$BIN" job list -d "$CFG" --user nobody-here)" 'no instances match' || fail "--user 没有生效（不存在的用户仍列出了实例）"
+contains "$("$BIN" job list -d "$CFG" --tool ghost-tool)" 'no instances match' || fail "--tool 没有生效"
 pass "job list 按 user/tool 过滤，空结果给出明确提示"
 
 # ── 26. 提交事实入记录 + 同参数重跑（ADR-030）──────────────────
 step 26 "提交事实入记录 + 同参数重跑（ADR-030）"
 STATUS_JSON="$(curl -fsS -b "$CJ" "$BASE/api/jobs/$INSTANCE")" \
   || fail "status endpoint failed for submission facts"
-printf '%s' "$STATUS_JSON" | grep -q '"params":{"ticks":"3"}' \
+contains "$STATUS_JSON" '"params":{"ticks":"3"}' \
   || fail "status JSON lacks the recorded params: $STATUS_JSON"
-printf '%s' "$STATUS_JSON" | grep -q '"toolVersion":"0.0.1"' \
+contains "$STATUS_JSON" '"toolVersion":"0.0.1"' \
   || fail "status JSON lacks the recorded tool version: $STATUS_JSON"
-curl -fsS -b "$CJ" "$BASE/tasks/$INSTANCE" | grep -q '同参数重跑' \
+http_contains '同参数重跑' -b "$CJ" "$BASE/tasks/$INSTANCE" \
   || fail "detail page has no rerun button for a finished interface task"
-curl -fsS -b "$CJ" "$BASE/tasks/$INSTANCE" | grep -q '提交参数' \
+http_contains '提交参数' -b "$CJ" "$BASE/tasks/$INSTANCE" \
   || fail "detail page has no params section"
 pass "详情与 API 都展示记录的参数/版本"
 
@@ -1004,7 +1037,7 @@ RESP="$(curl -s -w '\n%{http_code}' -b "$CJ" -X POST "$BASE/api/jobs/$SINST/reru
   -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{}')"
 code="$(printf '%s' "$RESP" | tail -1)"
 [ "$code" = "400" ] || fail "script-job rerun = $code, want 400"
-printf '%s' "$RESP" | head -1 | grep -q 'script' || fail "script refusal must say why"
+contains "$(printf '%s' "$RESP" | head -1)" 'script' || fail "script refusal must say why"
 pass "脚本作业拒绝重跑（work.sh 工具可写）"
 
 # ── 27. 首页聚合（P0-2）───────────────────────────────────
@@ -1015,21 +1048,21 @@ step 27 "首页聚合：最近任务 + 工具入口"
 HOME_HTML=""
 for _ in $(seq 1 30); do
   HOME_HTML="$(curl -fsS -b "$CJ" "$BASE/")" || fail "dashboard fetch failed"
-  if printf '%s' "$HOME_HTML" | grep -q "/tasks/$RINST" && printf '%s' "$HOME_HTML" | grep -q 'pf-chip'; then break; fi
+  if contains "$HOME_HTML" "/tasks/$RINST" && contains "$HOME_HTML" 'pf-chip'; then break; fi
   sleep 0.5
 done
-printf '%s' "$HOME_HTML" | grep -q '最近任务' || fail "dashboard has no recent-tasks block"
-printf '%s' "$HOME_HTML" | grep -q "/tasks/$RINST" || fail "recent tasks miss the rerun instance (even after a tick)"
-printf '%s' "$HOME_HTML" | grep -q 'pf-chip' || fail "dashboard has no tool quick links"
-printf '%s' "$HOME_HTML" | grep -q '工具目录' || fail "empty/CTA guidance must point at the tool catalogue"
+contains "$HOME_HTML" '最近任务' || fail "dashboard has no recent-tasks block"
+contains "$HOME_HTML" "/tasks/$RINST" || fail "recent tasks miss the rerun instance (even after a tick)"
+contains "$HOME_HTML" 'pf-chip' || fail "dashboard has no tool quick links"
+contains "$HOME_HTML" '工具目录' || fail "empty/CTA guidance must point at the tool catalogue"
 pass "首页展示最近任务与工具入口（快照最终一致，≤一个 tick）"
 
 # ── 28. 表单配额可见 + 高级选项（P0-3）──────────────────────
 step 28 "表单配额可见 + 资源高级选项"
 FORM_HTML="$(curl -fsS -b "$CJ" "$BASE/tools/$TOOL")" || fail "tool form fetch failed"
-printf '%s' "$FORM_HTML" | grep -q '当前占用 / 配额' || fail "form has no quota line"
-printf '%s' "$FORM_HTML" | grep -q '核' || fail "quota line lacks the CPU dimension"
-printf '%s' "$FORM_HTML" | grep -q '高级选项' || fail "resources are not under an advanced section"
+contains "$FORM_HTML" '当前占用 / 配额' || fail "form has no quota line"
+contains "$FORM_HTML" '核' || fail "quota line lacks the CPU dimension"
+contains "$FORM_HTML" '高级选项' || fail "resources are not under an advanced section"
 pass "表单显示配额/占用，资源收进高级选项"
 
 # ── 29. 用户侧流程运行页 + resume/cancel（ADR-031）──────────────
@@ -1066,17 +1099,17 @@ nodes:
 YAML
 
 FLOWS_HTML="$(curl -fsS -b "$CJ" "$BASE/flows")" || fail "/flows is not 200"
-printf '%s' "$FLOWS_HTML" | grep -q "$ARUN" || fail "/flows does not list the archived run"
+contains "$FLOWS_HTML" "$ARUN" || fail "/flows does not list the archived run"
 RUN_HTML="$(curl -fsS -b "$CJ" "$BASE/flows/$ARUN")" || fail "/flows/<id> is not 200"
-printf '%s' "$RUN_HTML" | grep -q '<svg' || fail "the run page does not draw the DAG"
-printf '%s' "$RUN_HTML" | grep -q '定义未归档' && fail "an archived run must not claim the definition is missing"
+contains "$RUN_HTML" '<svg' || fail "the run page does not draw the DAG"
+contains "$RUN_HTML" '定义未归档' && fail "an archived run must not claim the definition is missing"
 pass "归档的运行画出执行图"
 
 # The interrupted run written at setup has NO archive: the page must say so and
 # must not draw a graph from today's flow.yaml.
 NARCH_HTML="$(curl -fsS -b "$CJ" "$BASE/flows/e2e-run-interrupted")" || fail "/flows/<interrupted> is not 200"
-printf '%s' "$NARCH_HTML" | grep -q '定义未归档' || fail "an unarchived run must say the definition is not archived"
-printf '%s' "$NARCH_HTML" | grep -q '<svg' && fail "an unarchived run must not draw a graph"
+contains "$NARCH_HTML" '定义未归档' || fail "an unarchived run must say the definition is not archived"
+contains "$NARCH_HTML" '<svg' && fail "an unarchived run must not draw a graph"
 pass "未归档的运行不画图，并说明原因"
 
 # Cancel a (dead-owner) running run through the web endpoint: the flag lands,
@@ -1111,7 +1144,10 @@ RESP="$(curl -s -w '\n%{http_code}' -b "$CJ" -X POST "$BASE/api/flows/runs/$CRUN
   -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{}')"
 code="$(printf '%s' "$RESP" | tail -1)"
 [ "$code" = "400" ] || fail "resume of a cancelled run = $code, want 400"
-printf '%s' "$RESP" | head -1 | grep -qi 'cancel' || fail "the refusal must name the cancel flag"
+RERUN_ERR="$(printf '%s' "$RESP" | head -1)"
+shopt -s nocasematch
+contains "$RERUN_ERR" 'cancel' || fail "the refusal must name the cancel flag"
+shopt -u nocasematch
 pass "已取消的运行拒绝 resume（与 CLI 同一条规则）"
 
 echo
