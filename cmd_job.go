@@ -672,7 +672,10 @@ func runSvcStart(args []string) {
 		fatalf("%v", err)
 	}
 
-	j := serviceJob(t, *jf.name, *jf.params, *jf.tags)
+	j, err := serviceJobFromFlags(t, jf)
+	if err != nil {
+		fatalf("%v", err)
+	}
 	if err := job.Validate(j, t); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -851,6 +854,28 @@ func svcReap(args []string) error {
 		fmt.Println("nothing to reap")
 	}
 	return serr
+}
+
+// serviceJobFromFlags builds a Job from the svc start flags. Flags that cannot
+// take effect on a service are rejected with the reason and the alternative —
+// parsing them and dropping them silently is worse than an error, because the
+// user believes they applied. --cpu/--mem do apply: a service holds resources
+// for as long as it runs, and job.Validate clamps them to the tool's ceiling.
+func serviceJobFromFlags(t *tool.Tool, jf *jobFlags) (*job.Job, error) {
+	if strings.TrimSpace(*jf.walltime) != "" {
+		return nil, fmt.Errorf("--time does not apply to a service: its lifetime is the tool's lifecycle.max_lifetime (an SGE lease is declared by the tool)")
+	}
+	if len(*jf.outputs) > 0 {
+		return nil, fmt.Errorf("--output does not apply to a service: a service has no artifact list (write results under /workspace and browse them)")
+	}
+	if *jf.force {
+		return nil, fmt.Errorf("--force does not apply to a service: it is a task rerun flag; starting a service converges on one instance")
+	}
+	j := serviceJob(t, *jf.name, *jf.params, *jf.tags)
+	if *jf.cpu > 0 || *jf.mem != "" {
+		j.Resources = &tool.Resources{CPU: *jf.cpu, Memory: *jf.mem}
+	}
+	return j, nil
 }
 
 // serviceJob builds a Job from CLI flags for a service, which has no

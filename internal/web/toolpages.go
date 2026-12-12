@@ -255,13 +255,22 @@ func ToolFormPage(siteTitle, username string, t *tool.Tool, storages []storage.S
 	// the tool's defaults, and a collapsed <details> still works without JS.
 	// The summary echoes any value the user set, so a collapsed panel never
 	// hides their own edit.
-	fmt.Fprintf(&b, `<details class="adv"><summary>高级选项：资源（默认 %d 核 / %s / %s）<span class="adv-set" id="res-set"></span></summary>
+	//
+	// A service gets no "时长" input: its real ceiling is lifecycle.max_lifetime
+	// (walltime is only an SGE lease seed), so offering the field would be a
+	// silently ineffective control — exactly what this remediation removes.
+	timeLabel := fmt.Sprintf(`  <label>时长 <input type="text" name="__time" placeholder="%s"></label>`, esc(t.Resources.Walltime))
+	defaults := fmt.Sprintf("%d 核 / %s / %s", t.Resources.CPU, esc(t.Resources.Memory), esc(t.Resources.Walltime))
+	if service {
+		timeLabel = ""
+		defaults = fmt.Sprintf("%d 核 / %s", t.Resources.CPU, esc(t.Resources.Memory))
+	}
+	fmt.Fprintf(&b, `<details class="adv"><summary>高级选项：资源（默认 %s）<span class="adv-set" id="res-set"></span></summary>
   <label>CPU <input type="number" name="__cpu" min="1" max="%d" placeholder="%d"></label>
   <label>内存 <input type="text" name="__mem" placeholder="%s"></label>
-  <label>时长 <input type="text" name="__time" placeholder="%s"></label>
+%s
 </details>`,
-		t.Resources.CPU, esc(t.Resources.Memory), esc(t.Resources.Walltime),
-		t.Resources.CPU, t.Resources.CPU, esc(t.Resources.Memory), esc(t.Resources.Walltime))
+		defaults, t.Resources.CPU, t.Resources.CPU, esc(t.Resources.Memory), timeLabel)
 
 	action := "运行"
 	if service {

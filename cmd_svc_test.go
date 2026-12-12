@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/seqyuan/srcos/internal/job"
 	"github.com/seqyuan/srcos/internal/runtime"
+	"github.com/seqyuan/srcos/internal/tool"
 )
 
 // svcFixture creates a throwaway deployment: a config directory (so data/ lands
@@ -126,5 +128,79 @@ func TestSvcReconcileOrphansADeadServiceAndSucceeds(t *testing.T) {
 	}
 	if rec.State != runtime.StateStopped {
 		t.Fatalf("state = %s, want stopped", rec.State)
+	}
+}
+
+// TestServiceJobFromFlags pins the svc start flag contract: --cpu/--mem must
+// reach the job (the service holds resources while it runs), while --time,
+// --output and --force cannot take effect on a service and must be rejected
+// with a readable reason instead of being parsed and silently dropped.
+func TestServiceJobFromFlags(t *testing.T) {
+	tl := &tool.Tool{ID: "web", Name: "Web Demo", Kind: tool.KindService}
+	cases := []struct {
+		name    string
+		args    []string
+		wantErr string // substring; "" means the flags must be accepted
+		check   func(*testing.T, *job.Job)
+	}{
+		{
+			name: "name and params survive",
+			args: []string{"-n", "我的服务", "--param", "greeting=hi"},
+			check: func(t *testing.T, j *job.Job) {
+				if j.Name != "我的服务" {
+					t.Fatalf("Name = %q", j.Name)
+				}
+				if j.Params["greeting"] != "hi" {
+					t.Fatalf("Params = %v", j.Params)
+				}
+			},
+		},
+		{
+			name: "cpu and mem reach the job",
+			args: []string{"--cpu", "2", "--mem", "1Gi"},
+			check: func(t *testing.T, j *job.Job) {
+				if j.Resources == nil || j.Resources.CPU != 2 || j.Resources.Memory != "1Gi" {
+					t.Fatalf("Resources = %+v, want cpu=2 mem=1Gi", j.Resources)
+				}
+			},
+		},
+		{
+			name:    "time is rejected, not dropped",
+			args:    []string{"--time", "1:00:00"},
+			wantErr: "lifecycle.max_lifetime",
+		},
+		{
+			name:    "output is rejected, not dropped",
+			args:    []string{"--output", "/workspace/out"},
+			wantErr: "artifact",
+		},
+		{
+			name:    "force is rejected, not dropped",
+			args:    []string{"--force"},
+			wantErr: "force",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := newFlagSet("svc start")
+			jf := newJobFlags(fs)
+			jf.register(fs)
+			if err := fs.Parse(tc.args); err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			j, err := serviceJobFromFlags(tl, jf)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want it to mention %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("serviceJobFromFlags: %v", err)
+			}
+			if tc.check != nil {
+				tc.check(t, j)
+			}
+		})
 	}
 }
