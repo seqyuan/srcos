@@ -261,9 +261,10 @@ cat > "$TOOLS/$TOOL/work.sh" <<'SH'
 # 六条硬规范的最小实现：幂等 / 参数化 / 只写 workspace / 退出码 / 日志 / 同步阻塞。
 set -euo pipefail
 TICKS="${SRCOS_PARAM_TICKS:-3}"
-: "${SRCOS_WORKSPACE:?SRCOS_WORKSPACE not set}"
-OUT="${SRCOS_WORKSPACE}/out"
-SIGN="${OUT}/.sign"
+# ADR-032: the output directory is the platform contract — explicit path,
+# default /workspace/out/outs, or the flow's per-sample path.
+OUT="${SRCOS_OUTPUT_OUTS:?SRCOS_OUTPUT_OUTS not injected}"
+SIGN="${OUT}/.sign.${SRCOS_TASK_ID:-manual}"
 mkdir -p "${OUT}"
 if [[ -f "${SIGN}" ]]; then
   echo "[skip] ${SIGN} exists — already done"
@@ -1246,5 +1247,54 @@ contains "$TASKS_HTML" "href=\"/tasks/$NINST#artifacts\"" || fail "artifacts cel
 http_contains 'id="artifacts"' -b "$CJ" "$BASE/tasks/$NINST" || fail "detail page has no artifacts anchor"
 pass "标题计数随生命周期出现/消失，产物列可点且有锚点"
 
+# ── 31. 默认产物路径（ADR-032）：不带 --output 的提交也有产物 ─────────────
+step 31 "默认产物路径：不声明 outputs → /workspace/out/<name> + SRCOS_OUTPUT_*"
+DEF_OUT="$("$BIN" job submit -d "$CFG" --tools-dir "$TOOLS" --user "$USER_NAME" \
+  -n "e2e default outputs" --tool "$TOOL" --param ticks=2)" \
+  || fail "job submit without --output failed"
+DJID="$(printf '%s\n' "$DEF_OUT" | awk '/^submitted /{print $2; exit}')"
+[ -n "$DJID" ] || fail "could not read the default-output job id"
+DINST="$USER_NAME-$TOOL-$DJID"
+for _ in $(seq 1 $((TIMEOUT * 2))); do
+  if grep -q '^state: succeeded' "$DATA/instances/$DINST.yaml" 2>/dev/null; then break; fi
+  if grep -qE '^state: (failed|stopped)' "$DATA/instances/$DINST.yaml" 2>/dev/null; then
+    fail "default-output job ended as $(grep '^state:' "$DATA/instances/$DINST.yaml") — $(grep '^error:' "$DATA/instances/$DINST.yaml" || true)"
+  fi
+  sleep 0.5
+done
+grep -q '^state: succeeded' "$DATA/instances/$DINST.yaml" 2>/dev/null || fail "default-output job did not succeed"
+contains "$(cat "$DATA/instances/$DINST.yaml")" '/workspace/out/outs' \
+  || fail "the record does not carry the default output path"
+[ -f "$DATA/ws/$USER_NAME/$TOOL/out/outs/result.txt" ] \
+  || fail "the tool did not write via \$SRCOS_OUTPUT_OUTS into the default location"
+# The written job.json is self-describing: the platform filled the defaults.
+contains "$(cat "$DATA/ws/$USER_NAME/$TOOL/jobs/$DJID/job.json")" '/workspace/out/outs' \
+  || fail "job.json was not written with the effective outputs"
+pass "不声明 outputs 的提交：默认路径入记录、产物真写出、job.json 自描述"
+
+# ── 32. 流程产物走 $SRCOS_OUTPUT_*（ADR-032）：provides 与下游同路径 ────────
+step 32 "流程节点写 \$SRCOS_OUTPUT_OUTS → provides 通过、产物在流程路径"
+mkdir -p "$TMP/flows/e2e-tick-flow"
+cat > "$TMP/flows/e2e-tick-flow/flow.yaml" <<YAML
+schemaVersion: 1
+id: e2e-tick-flow
+version: 1.0.0
+name: E2E tick flow
+nodes:
+  - {id: tick, tool: $TOOL}
+bindings: []
+expose:
+  - {node: tick, input: ticks, from: sample.ticks}
+YAML
+printf 'sample_id,ticks\nS001,2\n' > "$TMP/flow-samples.csv"
+"$BIN" flow run e2e-tick-flow -d "$CFG" --tools-dir "$TOOLS" --flows-dir "$TMP/flows" \
+  --user "$USER_NAME" --samples "$TMP/flow-samples.csv" --run e2e-tick-run \
+  > "$TMP/flow-run.log" 2>&1 || fail "flow run failed: $(tail -5 "$TMP/flow-run.log")"
+FLOW_OUT="$DATA/flows/$USER_NAME/runs/e2e-tick-run/nodes/tick/s01-s001/outs/result.txt"
+[ -f "$FLOW_OUT" ] || fail "the flow node did not write via \$SRCOS_OUTPUT_OUTS to the flow path ($FLOW_OUT)"
+contains "$(cat "$DATA/flows/$USER_NAME/runs/e2e-tick-run/flowrun.yaml")" 'succeeded' \
+  || fail "the flow run record does not show success (provides should have passed)"
+pass "同一份 work.sh 在流程里写对了路径，provides 通过"
+
 echo
-printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor → svc reconcile 退出码 → job list 过滤 → 提交事实/重跑 → 日志搜索 → 上传 → 资源页降噪 → 首页聚合 → 表单配额 → 流程运行页 → 任务状态可见性\n'
+printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor → svc reconcile 退出码 → job list 过滤 → 提交事实/重跑 → 日志搜索 → 上传 → 资源页降噪 → 首页聚合 → 表单配额 → 流程运行页 → 任务状态可见性 → 默认产物路径 → 流程产物契约\n'

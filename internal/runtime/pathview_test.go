@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/seqyuan/srcos/internal/sandbox"
 	"github.com/seqyuan/srcos/internal/tool"
 )
 
@@ -130,5 +131,48 @@ func TestPathViewOmitsSRCOSAPIForNetworkIsolatedTasks(t *testing.T) {
 		if strings.HasPrefix(kv, "SRCOS_API=") {
 			t.Fatalf("SRCOS_API was injected into an isolated task: %v", env)
 		}
+	}
+}
+
+// TestOutputEnvContractPaths pins ADR-032's environment injection: in a
+// sandbox the value is the contract path; degraded it resolves to the host
+// path, the same rule SRCOS_WORKSPACE follows.
+func TestOutputEnvContractPaths(t *testing.T) {
+	tl := &tool.Tool{
+		ID: "demo",
+		Interface: tool.Interface{Outputs: []tool.Output{
+			{Name: "outs", Type: tool.OutDirectory},
+			{Name: "report", Type: tool.OutFile},
+		}},
+	}
+	spec := &sandbox.Spec{}
+	if err := spec.Add(sandbox.Mount{HostPath: "/host/ws/alice/demo", SandboxPath: "/workspace", Mode: sandbox.ReadWrite, Origin: "builtin"}); err != nil {
+		t.Fatal(err)
+	}
+	outputs := []string{"/workspace/out/outs", "/workspace/out/report"}
+
+	env := outputEnv(tl, outputs, spec, false)
+	want := []string{"SRCOS_OUTPUT_OUTS=/workspace/out/outs", "SRCOS_OUTPUT_REPORT=/workspace/out/report"}
+	if len(env) != len(want) {
+		t.Fatalf("env = %v, want %v", env, want)
+	}
+	for i := range want {
+		if env[i] != want[i] {
+			t.Fatalf("env[%d] = %q, want %q", i, env[i], want[i])
+		}
+	}
+
+	env = outputEnv(tl, outputs, spec, true)
+	wantDegraded := []string{"SRCOS_OUTPUT_OUTS=/host/ws/alice/demo/out/outs", "SRCOS_OUTPUT_REPORT=/host/ws/alice/demo/out/report"}
+	for i := range wantDegraded {
+		if env[i] != wantDegraded[i] {
+			t.Fatalf("degraded env[%d] = %q, want %q", i, env[i], wantDegraded[i])
+		}
+	}
+
+	// No interface outputs: no env, whatever paths were declared.
+	noIface := &tool.Tool{ID: "demo"}
+	if env := outputEnv(noIface, outputs, spec, false); env != nil {
+		t.Fatalf("no interface outputs must mean no env mapping: %v", env)
 	}
 }

@@ -33,8 +33,8 @@ interface:
   outputs:
     - name: outs
       type: directory
-      label: "输出目录（父目录）"
-      description: "提交时把 outputs 声明为 /workspace/out"
+      label: "输出目录"
+      description: "可选：不声明时平台默认 /workspace/out/outs，并注入 $SRCOS_OUTPUT_OUTS"
 
 resources:
   cpu: 1

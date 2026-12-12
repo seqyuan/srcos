@@ -321,6 +321,9 @@ func runJobSubmit(args []string) {
 		j.Tags[kv.key] = kv.value
 	}
 	j.Outputs = append(j.Outputs, *jf.outputs...)
+	// Default outputs make the submission self-describing (ADR-032); an
+	// explicit --output list still wins and is checked for positional count.
+	j.Outputs = job.EffectiveOutputs(j, t)
 	if *jf.cpu > 0 || *jf.mem != "" || *jf.walltime != "" {
 		j.Resources = &tool.Resources{CPU: *jf.cpu, Memory: *jf.mem, Walltime: *jf.walltime}
 	}

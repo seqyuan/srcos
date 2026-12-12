@@ -337,7 +337,7 @@ func (q *Queue) annotateBlocked(user string, t *tool.Tool, loaded *job.Loaded, r
 				Sandbox:   string(t.Sandbox),
 				LogPath:   paths.LogPath,
 				WorkDir:   paths.JobDir,
-				Outputs:   loaded.Job.Outputs,
+				Outputs:   job.EffectiveOutputs(loaded.Job, t),
 				Tags:      loaded.Job.Tags,
 				StartedAt: time.Now().UTC(),
 			}
@@ -427,7 +427,7 @@ func (q *Queue) recordFailure(user string, t *tool.Tool, loaded *job.Loaded, cau
 		Sandbox:   string(t.Sandbox),
 		LogPath:   paths.LogPath,
 		WorkDir:   paths.JobDir,
-		Outputs:   loaded.Job.Outputs,
+		Outputs:   job.EffectiveOutputs(loaded.Job, t),
 		Tags:      loaded.Job.Tags,
 		StartedAt: now,
 		EndedAt:   now,

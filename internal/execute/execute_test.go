@@ -2,6 +2,7 @@ package execute
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -983,5 +984,36 @@ func TestWritePendingDoesNotOverwriteALiveRecord(t *testing.T) {
 	}
 	if fresh.State != runtime.StatePending {
 		t.Fatalf("fresh record = %s, want pending", fresh.State)
+	}
+}
+
+// TestSubmitFillsDefaultOutputs pins the form path of ADR-032: a submission
+// without outputs (what the fallback form sends) gets the platform defaults,
+// both in the written job.json (self-describing) and in the instance record.
+func TestSubmitFillsDefaultOutputs(t *testing.T) {
+	f := newFixture(t, allowAll(t))
+	ident := tokenIdentity(t, "alice", []agenttoken.Scope{agenttoken.ScopeSubmit}, nil)
+
+	res, err := f.Submit(ident, SubmitRequest{Tool: "demo", Params: map[string]any{"word": "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(res.Dir, "job.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var j job.Job
+	if err := json.Unmarshal(data, &j); err != nil {
+		t.Fatal(err)
+	}
+	if len(j.Outputs) != 1 || j.Outputs[0] != "/workspace/out/out" {
+		t.Fatalf("job.json outputs = %v, want the default [/workspace/out/out]", j.Outputs)
+	}
+	rec, err := runtime.LoadInstance(runtime.InstancePath(f.configDir, res.InstanceID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.Outputs) != 1 || rec.Outputs[0] != "/workspace/out/out" {
+		t.Fatalf("record outputs = %v, want the default", rec.Outputs)
 	}
 }

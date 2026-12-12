@@ -690,3 +690,30 @@ func TestTaskCommandEnforcesWalltime(t *testing.T) {
 		t.Fatalf("no walltime declared, no RuntimeMaxSec: %v", args)
 	}
 }
+
+// TestTaskWritesToDefaultOutputEnv is the degraded-mode integration of
+// ADR-032: a submission without outputs gets SRCOS_OUTPUT_<NAME> pointing at
+// the host path of the default location, the tool writes there, and the
+// record reports the contract path as produced.
+func TestTaskWritesToDefaultOutputEnv(t *testing.T) {
+	script := "#!/bin/sh\nset -eu\n" +
+		": \"${SRCOS_OUTPUT_OUTS:?SRCOS_OUTPUT_OUTS not injected}\"\n" +
+		"mkdir -p \"$SRCOS_OUTPUT_OUTS\"\n" +
+		"echo done > \"$SRCOS_OUTPUT_OUTS/result.txt\"\n"
+	h := newHarness(t, "none", script, "")
+	loaded := h.submit(t, "jdef", `{"schemaVersion":1,"name":"default outputs"}`)
+	inst, err := h.runner.RunTask(context.Background(), h.tool(t), loaded)
+	if err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if inst.State != StateSucceeded {
+		t.Fatalf("state = %s (%s)\nlog:\n%s", inst.State, inst.Error, readFile(t, inst.LogPath))
+	}
+	if len(inst.Outputs) != 1 || inst.Outputs[0] != "/workspace/out/outs" {
+		t.Fatalf("record outputs = %v, want the default contract path", inst.Outputs)
+	}
+	paths := PathsFor(h.configDir, h.user, "demo", "jdef")
+	if _, err := os.Stat(filepath.Join(paths.Workspace, "out", "outs", "result.txt")); err != nil {
+		t.Fatalf("the tool's write via $SRCOS_OUTPUT_OUTS did not land in the host workspace: %v", err)
+	}
+}

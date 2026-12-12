@@ -244,6 +244,10 @@ func (c *Controller) Submit(ident agenttoken.Identity, req SubmitRequest) (res *
 	if j.Name == "" {
 		j.Name = t.Name
 	}
+	// Fill the platform's default outputs before writing job.json, so the
+	// submission directory is self-describing (ADR-032). The runtime still
+	// computes effective outputs for old submissions that predate this.
+	j.Outputs = job.EffectiveOutputs(j, t)
 	if err := job.Validate(j, t); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
@@ -344,7 +348,7 @@ func (c *Controller) writePending(user string, t *tool.Tool, loaded *job.Loaded,
 		Sandbox:   string(t.Sandbox),
 		LogPath:   paths.LogPath,
 		WorkDir:   paths.JobDir,
-		Outputs:   loaded.Job.Outputs,
+		Outputs:   job.EffectiveOutputs(loaded.Job, t),
 		Tags:      loaded.Job.Tags,
 		StartedAt: now,
 	}

@@ -20,8 +20,10 @@ if [[ ! -d "${INPUT_DIR}" ]]; then
   exit 2
 fi
 
-OUT="${SRCOS_WORKSPACE}/out/${SRCOS_TASK_ID:-manual}"
-SIGN="${OUT}/.sign"
+# The output directory is the platform contract (ADR-032): explicit path,
+# default /workspace/out/outs, or the flow's per-sample path.
+OUT="${SRCOS_OUTPUT_OUTS:?SRCOS_OUTPUT_OUTS not injected — ADR-032 requires it for declared outputs}"
+SIGN="${OUT}/.sign.${SRCOS_TASK_ID:-manual}"
 
 echo "[info] tool dir = ${SRCOS_TOOL_DIR}"
 echo "[info] user/tool = ${SRCOS_USER:-?}/${SRCOS_TOOL:-?}"

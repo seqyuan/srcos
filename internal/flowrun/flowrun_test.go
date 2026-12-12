@@ -219,6 +219,39 @@ func TestFlowRunsAndWiresOutputs(t *testing.T) {
 	}
 }
 
+// TestFlowOutputEnvPointsAtTheFlowPath pins ADR-032 in the flow context: the
+// same work.sh that writes $SRCOS_OUTPUT_OUTS in a direct run must land in the
+// flow's per-sample output directory here, and the declared provides must pass
+// against that same path. The count node stops using the exposed outdir param
+// on purpose — the env contract alone must be enough.
+func TestFlowOutputEnvPointsAtTheFlowPath(t *testing.T) {
+	f := newFixture(t)
+	manifest := strings.Replace(countManifest,
+		"- {name: outs, type: directory}",
+		"- {name: outs, type: directory, provides: [counts.txt]}", 1)
+	if err := os.WriteFile(filepath.Join(f.runner.Opts.ToolsDir, "count", "tool.yaml"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nset -e\n" +
+		": \"${SRCOS_OUTPUT_OUTS:?SRCOS_OUTPUT_OUTS not injected}\"\n" +
+		"mkdir -p \"$SRCOS_OUTPUT_OUTS\"\n" +
+		"printf 'counted %s\\n' \"$SRCOS_PARAM_SAMPLE_ID\" > \"$SRCOS_OUTPUT_OUTS/counts.txt\"\n"
+	if err := os.WriteFile(filepath.Join(f.runner.Opts.ToolsDir, "count", "work.sh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := f.runOnce(t, "run-env")
+	if record.State != flow.RunSucceeded {
+		t.Fatalf("run state = %s (%v)", record.State, record.Nodes)
+	}
+	dataDir := config.DataDir(f.configDir)
+	for _, sample := range []string{"s01-s001", "s02-s002"} {
+		counts := filepath.Join(flow.SampleDir(dataDir, f.user, "run-env", "count", sample), "outs", "counts.txt")
+		if _, err := os.Stat(counts); err != nil {
+			t.Fatalf("the contract env did not point at the flow output path: %v", err)
+		}
+	}
+}
+
 // A resumed run must not redo work: everything succeeded, so nothing is
 // submitted (and the jobs keep their original ids).
 func TestResumeSkipsCompletedNodes(t *testing.T) {

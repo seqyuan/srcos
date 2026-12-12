@@ -6,7 +6,7 @@
 #   1. 六条硬规范（幂等 / 参数化 / 只写 workspace / 退出码 / 日志走 stdout / 同步阻塞）
 #   2. 样本级并行归工具自己（优先 ata，退化 xargs）
 #   3. .sign 完成标记做幂等
-#   4. 产物落在 /workspace/out，供 SRCOS 登记
+#   4. 产物写 $SRCOS_OUTPUT_<NAME>（ADR-032）：直跑/流程/自带 UI 同一份脚本
 #
 set -euo pipefail
 
@@ -15,16 +15,13 @@ SAMPLES="${SRCOS_PARAM_SAMPLES:?samples is required}"
 PARALLEL="${SRCOS_PARAM_PARALLEL:-5}"
 PREFIX="${SRCOS_PARAM_PREFIX:-hello}"
 
-: "${SRCOS_WORKSPACE:?SRCOS_WORKSPACE not set — 必须由 SRCOS 提供}"
-
-# 产物目录按【任务】分派，不是按工具。
-#
-# 这是幂等标记的正确粒度：如果 .sign 放在工具级（如 /workspace/out/.sign），
-# 那么第二次带不同参数的任务会被上一次的标记误判为"已完成"而直接跳过。
-# 幂等的单位是「一次任务」，用 $SRCOS_TASK_ID 区分 —— 同一个任务重跑会
-# 命中自己的标记（正确跳过），新任务则有全新的目录。
-OUT="${SRCOS_WORKSPACE}/out/${SRCOS_TASK_ID:-manual}"
-SIGN="${OUT}/.sign"
+# 产物目录来自平台契约（ADR-032）：声明了 outputs 就用声明的，没声明就是
+# 默认的 /workspace/out/outs；流程里则是 /flow/.../<输出名>。同一份脚本
+# 在三个上下文都对，不需要两套路径逻辑。
+OUT="${SRCOS_OUTPUT_OUTS:?SRCOS_OUTPUT_OUTS not injected — ADR-032 requires it for declared outputs}"
+# 幂等标记按【任务】区分：输出目录是工具级共享的，标记若也叫 .sign，
+# 第二次带不同参数的任务会被上一次的标记误判为"已完成"而直接跳过。
+SIGN="${OUT}/.sign.${SRCOS_TASK_ID:-manual}"
 mkdir -p "${OUT}"
 
 # ── 2. 幂等（规范 #1）──────────────────────────────────────────────────

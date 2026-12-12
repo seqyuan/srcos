@@ -19,8 +19,14 @@ SAMPLE_ID="${SRCOS_PARAM_SAMPLE_ID:?sample_id is required}"
 COPIES="${SRCOS_PARAM_COPIES:-3}"
 PREFIX="${SRCOS_PARAM_PREFIX:-scrna}"
 
-OUT="${SRCOS_WORKSPACE}/out/${SRCOS_TASK_ID:-manual}"
-SIGN="${OUT}/.sign"
+# The output directory is the platform contract (ADR-032): the submission's
+# explicit path, the default /workspace/out/outs, or the flow's per-sample
+# path — one script, three contexts.
+OUT="${SRCOS_OUTPUT_OUTS:?SRCOS_OUTPUT_OUTS not injected — ADR-032 requires it for declared outputs}"
+# Idempotency is per task, not per tool: the output dir is shared, so the
+# marker carries the task id; a new task must not be skipped because an
+# older one left a marker behind.
+SIGN="${OUT}/.sign.${SRCOS_TASK_ID:-manual}"
 
 echo "[info] tool dir = ${SRCOS_TOOL_DIR}"
 echo "[info] user/tool = ${SRCOS_USER:-?}/${SRCOS_TOOL:-?}"

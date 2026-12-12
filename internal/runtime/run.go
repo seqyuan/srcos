@@ -194,8 +194,9 @@ func (r *Runner) prepare(t *tool.Tool, j *job.Job, jobID string) (*prepared, err
 	if err != nil {
 		return nil, err
 	}
+	outputs := job.EffectiveOutputs(j, t)
 	if j != nil {
-		if err := ValidateOutputMounts(spec, j.Outputs, view.Degraded); err != nil {
+		if err := ValidateOutputMounts(spec, outputs, view.Degraded); err != nil {
 			return nil, err
 		}
 	}
@@ -204,12 +205,14 @@ func (r *Runner) prepare(t *tool.Tool, j *job.Job, jobID string) (*prepared, err
 	if j != nil {
 		res = job.EffectiveResources(j, t)
 	}
+	env := view.Env(t, j)
+	env = append(env, outputEnv(t, outputs, spec, view.Degraded)...)
 	return &prepared{
 		tool:       t,
 		paths:      paths,
 		view:       view,
 		spec:       spec,
-		env:        view.Env(t, j),
+		env:        env,
 		jobDir:     paths.JobDir,
 		jobCommand: jobCommandOf(j),
 		limiter:    BuildLimiter(res),
@@ -370,7 +373,7 @@ func (r *Runner) RunTaskWithStarted(ctx context.Context, t *tool.Tool, loaded *j
 		Sandbox:    string(t.Sandbox),
 		LogPath:    prep.paths.LogPath,
 		WorkDir:    prep.paths.JobDir,
-		Outputs:    loaded.Job.Outputs,
+		Outputs:    job.EffectiveOutputs(loaded.Job, t),
 		Tags:       loaded.Job.Tags,
 		StartedAt:  time.Now().UTC(),
 	}
@@ -579,7 +582,7 @@ func (r *Runner) RunTaskWithStarted(ctx context.Context, t *tool.Tool, loaded *j
 		return persisted, nil
 	}
 
-	inst.Outputs = r.reportOutputs(prep.spec, loaded.Job.Outputs, prep.view.Degraded)
+	inst.Outputs = r.reportOutputs(prep.spec, job.EffectiveOutputs(loaded.Job, t), prep.view.Degraded)
 	latest, applied, uerr = UpdateInstance(prep.paths.RecordPath, func(cur *Instance) error {
 		if cur.State == StateStopped {
 			return ErrInstanceChanged
@@ -2370,6 +2373,30 @@ func ResolveOutput(spec *sandbox.Spec, declared string, degraded bool) (string, 
 		}
 	}
 	return "", sandbox.Mount{}, false
+}
+
+// outputEnv renders SRCOS_OUTPUT_<NAME> for the effective outputs, paired
+// positionally with interface.outputs (ADR-032). In a sandbox the value is the
+// contract path; degraded there is no namespace, so it resolves to the host
+// path — the same rule SRCOS_WORKSPACE follows.
+func outputEnv(t *tool.Tool, outputs []string, spec *sandbox.Spec, degraded bool) []string {
+	if t == nil || len(t.Interface.Outputs) == 0 || len(outputs) == 0 {
+		return nil
+	}
+	env := make([]string, 0, len(outputs))
+	for i, o := range t.Interface.Outputs {
+		if i >= len(outputs) {
+			break
+		}
+		val := outputs[i]
+		if degraded {
+			if host, _, ok := ResolveOutput(spec, val, true); ok {
+				val = host
+			}
+		}
+		env = append(env, job.OutputEnvName(o.Name)+"="+val)
+	}
+	return env
 }
 
 // reportOutputs resolves declared output paths and annotates which exist,
