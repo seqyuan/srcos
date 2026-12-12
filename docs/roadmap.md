@@ -971,6 +971,36 @@ SRCOS 注册用户的运行时视图全部由 SRCOS 构造：
 
 ---
 
+### ADR-033：服务生命周期动词 —— 同参 no-op、显式 replace、从记录 restart
+
+- **背景**：两种 app 模式评审发现服务生命周期缺动词：`start` 对活实例无条件停旧起新
+  （agent 重试、双击、页面刷新都会误杀）；没有 restart；`srcos-service.json` manifest
+  只写不读（ADR-030 后参数已在实例记录里，它是第二份状态）。
+- **决策**（方案 D4，replace 默认 false）：
+  1. **同参 no-op**：对同一 `(user, tool)` 的活实例，若有效参数（`job.EffectiveParams`，
+     含默认值补齐）与有效资源（`job.EffectiveResources`）完全一致，直接返回现有实例，
+     不重启。展示名与 tags 不参与比较（它们不影响执行）。
+  2. **显式 replace**：活实例 + 不同参 + `replace=false` → 409（`ErrConflict`），文案
+     指明"要替换请显式传 replace=true"；`replace=true` → 停旧起新（保留 ADR-029
+     converge-on-one）。**行为变更**：MCP/HTTP 从"start 即 replace"改为默认安全，
+     CHANGELOG 与 MCP 描述同步。
+  3. **restart 动词**：`POST /api/tools/<id>/restart`（submit scope + Grant）从实例记录的
+     `params`/`requested_*` 重建提交，调 `StartService(Replace=true)`；审计
+     `instance.restarted` 带 `restart_of`。restart 是显式要求换进程，同参也停旧起新。
+     实例 ID 是确定性的（`InstanceID(user, tool, "")`），restart 后 ID 不变、StartedAt 变新。
+     已停止的实例也可 restart（"用上次参数重启"）；无记录则拒绝并提示先 start。
+  4. **三条启动路径同一个决策**：`execute.StartService`（HTTP/MCP）、`svc start`（CLI）、
+     管理端代启动都走 `runtime.DecideStart`；admin 的 nil job 规范化为默认参数后比较，
+     operator 强制替换走 replace=true。CLI 新增 `--replace` 与 `svc restart`。
+  5. **删 manifest**：`WriteServiceManifest`/`JobManifestPath` 及四处调用一并删除；
+     无读者，删除是减法。旧文件留在 workspace 里无害（不再被写）。
+- **UI**：运行中显示"打开服务 / 停止 / 用相同参数重启"；表单提交时若已有活实例，
+  确认框说明"将替换正在运行的实例"后携 replace=true；已停止显示"用上次参数重启"。
+- **不做**：不做幂等键（同参 no-op 已挡住重试误杀；幂等键是提交语义，服务启动不是提交）；
+  不做多实例共享（路由 key 仍是 `(user, tool)`，见方案 §7）。
+
+---
+
 ## 6. 路线图
 
 ### Phase 0：基线 ✅
