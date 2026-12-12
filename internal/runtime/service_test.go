@@ -660,6 +660,82 @@ func TestExternalBackendForwardsToARunningServer(t *testing.T) {
 	resp.Body.Close()
 }
 
+// TestExternalStartLosesToConcurrentStop pins the cancel race: a stop that
+// lands inside the healthcheck window must win. startExternal used bare
+// SaveInstance writes, so a stop during `starting` was overwritten by the
+// healthcheck's success — a stopped instance resurrected, route republished.
+func TestExternalStartLosesToConcurrentStop(t *testing.T) {
+	// The upstream holds the healthcheck response until the test says so, which
+	// is what makes the starting window wide enough to stop inside.
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	open := func() { releaseOnce.Do(func() { close(release) }) }
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		fmt.Fprint(w, "ok")
+	}))
+	defer upstream.Close()
+	defer open()
+	host, portStr, err := net.SplitHostPort(strings.TrimPrefix(upstream.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h := newServiceHarness(t)
+	tl := h.tool(t)
+	tl.Backend = tool.BackendExternal
+	tl.External = &tool.ExternalSpec{Host: host, Port: port}
+	tl.Entry = ""
+
+	type outcome struct {
+		inst *Instance
+		err  error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		inst, err := h.runner.StartService(context.Background(), tl, nil)
+		done <- outcome{inst, err}
+	}()
+
+	// Wait until the record says starting, then stop inside the window.
+	path := InstancePath(h.configDir, InstanceID("alice", "web", ""))
+	var cur *Instance
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if rec, lerr := LoadInstance(path); lerr == nil && rec.State == StateStarting {
+			cur = rec
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if cur == nil {
+		t.Fatal("the record never reached starting")
+	}
+	if err := h.runner.StopService(context.Background(), cur); err != nil {
+		t.Fatalf("StopService: %v", err)
+	}
+	open() // let the healthcheck finish — its success must not resurrect the stop
+
+	res := <-done
+	if res.err == nil && res.inst != nil && res.inst.State == StateRunning {
+		t.Fatalf("start resurrected a stopped instance: state=%s", res.inst.State)
+	}
+	saved, err := LoadInstance(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.State != StateStopped {
+		t.Fatalf("final state = %s, want stopped (a deliberate stop must win)", saved.State)
+	}
+	if _, ok := h.routes.Get("alice", "web"); ok {
+		t.Fatal("the route survived the stop: a stopped instance must not be forwarded")
+	}
+}
+
 // A backend that publishes its own endpoint is authoritative; the pool port it
 // briefly reserved must be handed back (this is what SGE's ssh -L tunnel needs).
 func TestPublishedEndpointReplacesThePoolPort(t *testing.T) {

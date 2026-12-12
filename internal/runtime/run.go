@@ -1078,11 +1078,24 @@ func (r *Runner) startExternal(ctx context.Context, t *tool.Tool, j *job.Job, pr
 	inst.Endpoint = target.String()
 	inst.Limiter = h.Limiter()
 	inst.State = StateStarting
-	if err := SaveInstance(prep.paths.RecordPath, inst); err != nil {
-		return nil, err
+	latest, applied, uerr := r.saveUnlessStoppedGeneration(prep.paths.RecordPath, inst)
+	if uerr != nil {
+		return nil, uerr
 	}
+	if !applied {
+		// A deliberate stop already won before the healthcheck began.
+		return latest, nil
+	}
+	inst = latest
 	if onStarted != nil {
 		onStarted()
+	}
+
+	// Fail fast if the stop landed between the record write and the probe:
+	// waiting out the healthcheck of an instance nobody wants is pure delay.
+	if cur, lerr := LoadInstance(prep.paths.RecordPath); lerr == nil &&
+		cur.State == StateStopped && !cur.StartedAt.Before(inst.StartedAt) {
+		return cur, nil
 	}
 
 	path, timeout, grace := healthcheckSpec(t)
@@ -1098,9 +1111,23 @@ func (r *Runner) startExternal(ctx context.Context, t *tool.Tool, j *job.Job, pr
 	if err := r.publishRoute(t, inst, target); err != nil {
 		return fail("publish route: %v", err), nil
 	}
-	if err := SaveInstance(prep.paths.RecordPath, inst); err != nil {
-		return nil, err
+	latest, applied, uerr = r.saveUnlessStoppedGeneration(prep.paths.RecordPath, inst)
+	if uerr != nil {
+		if r.opts.Routes != nil {
+			r.opts.Routes.DeleteInstance(inst.User, inst.Tool, inst.ID)
+		}
+		return nil, uerr
 	}
+	if !applied {
+		// The stop won during the healthcheck: withdraw the route just published
+		// and report the on-disk truth. Resurrecting it here is exactly the race
+		// the generation guard exists to prevent (local/SGE already had it).
+		if r.opts.Routes != nil {
+			r.opts.Routes.DeleteInstance(inst.User, inst.Tool, inst.ID)
+		}
+		return latest, nil
+	}
+	inst = latest
 	r.auditInstance(inst, "instance.forwarded", map[string]any{"endpoint": target.String()})
 	return inst, nil
 }
