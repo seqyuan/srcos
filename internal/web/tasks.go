@@ -74,6 +74,13 @@ func TasksPage(siteTitle string, views []inspect.InstanceView, tools []string, t
 	// The tab title carries the unfinished count (notification plan §2.1): with
 	// the 30s meta refresh below, a user who tabs back sees progress without any
 	// new polling. Zero stays plain — "0 未结束" is noise.
+	//
+	// The count describes *this view*, not the account: a filtered list
+	// (?status=succeeded) shows a plain title even if other tasks are running,
+	// because the table it labels also shows none. That is deliberate, not a
+	// bug to "fix" by re-counting unfiltered records — a title that disagrees
+	// with its own table is worse than a title that is narrower than the user's
+	// mental model.
 	title := "任务"
 	if live > 0 {
 		title = fmt.Sprintf("任务（%d 进行中）", live)
@@ -485,6 +492,11 @@ const taskLogScript = `
   // user watching this page knows "it finished" without reading the badge.
   // Without JS the server-rendered title stands.
   var lastState = '';
+  // 'stopped' is ■ because it is usually the user's own cancel. An orphaned
+  // service (stopped with an error) also gets ■: the detail page carries the
+  // error, and teaching the tab title to distinguish "I stopped it" from "it
+  // died" would mean shipping the error text to the client for a mark nobody
+  // reads twice.
   function markDone(st) {
     var mark = { succeeded: '✓', failed: '✗', stopped: '■' }[st];
     if (mark) document.title = mark + ' ' + (boot.name || '') + ' — ' + (boot.site || 'SRCOS');
