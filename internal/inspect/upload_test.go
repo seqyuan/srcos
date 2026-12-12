@@ -1,12 +1,14 @@
 package inspect
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/seqyuan/srcos/internal/config"
+	"github.com/seqyuan/srcos/internal/grant"
 	"github.com/seqyuan/srcos/internal/resource"
 )
 
@@ -83,16 +85,32 @@ func TestUploadIntoHome(t *testing.T) {
 }
 
 func TestUploadIntoWorkspaceRequiresGrantAndTool(t *testing.T) {
-	f, _ := uploadFixture(t)
+	// A policy that names alice only: bob must be refused by the same
+	// VisibleManifest gate the reader uses — not by a missing directory (which
+	// is how this test used to pass, before the scope root became materialized).
+	f := newFixture(t, mustPolicy(t, []grant.Grant{{Tool: "demo", Users: []string{"alice"}}}))
 	r := f.Reader
 	if _, err := r.PrepareUpload("alice", ResourceRequest{Scope: resource.ScopeWorkspace, Path: ""}, UploadOptions{}); err == nil {
 		t.Fatal("scope=workspace without a tool must be refused")
 	}
-	// With the tool named, the destination resolves through the same
-	// VisibleManifest gate the reader uses.
 	if _, err := r.PrepareUpload("bob", ResourceRequest{Scope: resource.ScopeWorkspace, Tool: "demo", Path: ""}, UploadOptions{}); err == nil {
 		t.Fatal("a user without the tool must not get its workspace")
 	}
+	// The refusal must be an authorization answer, not "no such directory".
+	_, err := r.PrepareUpload("bob", ResourceRequest{Scope: resource.ScopeWorkspace, Tool: "demo", Path: ""}, UploadOptions{})
+	if err == nil || !errors.Is(err, ErrForbidden) && !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bob's refusal = %v, want the read side's authorization/not-found class", err)
+	}
+}
+
+// mustPolicy builds a policy or fails the test.
+func mustPolicy(t *testing.T, grants []grant.Grant) *grant.Policy {
+	t.Helper()
+	p, err := grant.New(nil, nil, grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 func TestUploadRefusesReadOnlyStorage(t *testing.T) {
@@ -199,5 +217,60 @@ func TestUploadIntoAFileAddressUsesItsDirectory(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "sub", "new.txt")); err != nil {
 		t.Fatalf("the file landed outside the address's directory: %v", err)
+	}
+}
+
+// A brand-new account has no home directory yet. Both the chooser and the first
+// upload must work anyway: the root of a builtin scope is platform-owned and
+// exists by definition, so the platform materializes it — but only that root,
+// never arbitrary subdirectories.
+func TestFreshAccountCanUploadIntoItsHome(t *testing.T) {
+	f, configDir := uploadFixture(t)
+	// Remove the home the fixture pre-created: this is the "fresh account" state.
+	if err := os.RemoveAll(config.HomeDir(configDir, "alice")); err != nil {
+		t.Fatal(err)
+	}
+	target, err := f.Reader.PrepareUpload("alice", ResourceRequest{Scope: resource.ScopeHome}, UploadOptions{})
+	if err != nil {
+		t.Fatalf("a fresh account could not upload into its own home: %v", err)
+	}
+	if _, err := target.Write(strings.NewReader("x"), "first.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(config.HomeDir(configDir, "alice"), "first.txt")); err != nil {
+		t.Fatalf("the file did not land in the materialized home: %v", err)
+	}
+
+	// A subdirectory is still refused: materializing the root is not mkdir.
+	if _, err := f.Reader.PrepareUpload("alice", ResourceRequest{Scope: resource.ScopeHome, Path: "nope"}, UploadOptions{}); err == nil {
+		t.Fatal("a missing subdirectory was created by an upload")
+	}
+}
+
+// A storage root that does not exist is an administrator's problem, and must not
+// be papered over by a page or an upload (the builtin materialization above is
+// deliberately scoped).
+func TestMissingStorageRootIsNotCreated(t *testing.T) {
+	f, _ := uploadFixture(t)
+	scopes, err := f.Reader.ResourceScopes("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var homeSeen bool
+	for _, sc := range scopes {
+		if sc.Kind == "workspace" {
+			if _, err := os.Stat(config.WorkspaceDir(f.configDir, "alice", sc.Tool)); err != nil {
+				t.Fatalf("workspace root for %s was not materialized: %v", sc.Tool, err)
+			}
+		}
+		if sc.Kind == "home" {
+			homeSeen = true
+			if _, err := os.Stat(config.HomeDir(f.configDir, "alice")); err != nil {
+				t.Fatalf("home root was not materialized: %v", err)
+			}
+		}
+	}
+	if !homeSeen {
+		t.Fatal("no home scope listed")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/seqyuan/srcos/internal/resource"
 	"github.com/seqyuan/srcos/internal/safefs"
 )
 
@@ -86,6 +87,17 @@ func (r *Reader) PrepareUpload(username string, req ResourceRequest, opts Upload
 	// The scope table is the only decision point. A storage may be writable if
 	// it was declared rw; home and workspace always are; everything else is the
 	// mount mode's call below, not a special case here.
+	// Creating the *scope root* is part of "this scope exists" (same rule the
+	// chooser applies): a fresh account's first action may well be uploading a
+	// sample sheet, and failing with "not found: /home/<user>" would be an
+	// accident of initialization order, not a policy. Subdirectories are still
+	// never created, and storages are untouched.
+	if req.Scope == resource.ScopeHome || req.Scope == resource.ScopeWorkspace {
+		rel := strings.Trim(strings.TrimSpace(req.Path), "/")
+		if rel == "" || rel == "." {
+			r.ensureBuiltinRoot(req.Scope, req.Tool, username)
+		}
+	}
 	spec, root, mode, err := r.resourceSpec(username, req)
 	if err != nil {
 		return nil, err

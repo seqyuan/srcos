@@ -97,9 +97,48 @@ type ResourceScope struct {
 	Mode string `json:"mode,omitempty"`
 }
 
+// ensureBuiltinRoot materializes the root directory of a *builtin* scope (the
+// virtual home, a tool's workspace).
+//
+// Why the platform creates it: these two roots are platform-owned and exist by
+// definition — a user's home is "theirs" before they write the first file, and a
+// granted tool's workspace is part of the grant. Without this, a brand-new user
+// clicking "我的 home" in /view got a 404, and uploading a sample sheet as their
+// first action failed — the directory only appeared after the first run.
+//
+// What it does NOT do: create subdirectories (that is a different verb with its
+// own rules) and touch storages (their roots are an administrator's declaration;
+// a missing one is a configuration error, not something a page should paper
+// over).
+func (r *Reader) ensureBuiltinRoot(scope, toolID, username string) {
+	var dir string
+	var perm os.FileMode = 0o755
+	switch scope {
+	case resource.ScopeHome:
+		dir = config.HomeDir(r.ConfigDir, username)
+		perm = 0o700 // the virtual home is private, like a real one
+	case resource.ScopeWorkspace:
+		if toolID == "" {
+			return
+		}
+		dir = config.WorkspaceDir(r.ConfigDir, username, toolID)
+	default:
+		return
+	}
+	dataDir := config.DataDir(r.ConfigDir)
+	if err := safefs.MkdirAllBeneath(dataDir, dir, perm); err != nil {
+		// A read path that cannot create the directory still works for every
+		// other scope; the caller's error (if any) will be the honest one.
+		return
+	}
+}
+
 // ResourceScopes lists the roots this user may browse, in a stable order:
 // home, then workspaces, then storages.
 func (r *Reader) ResourceScopes(username string) ([]ResourceScope, error) {
+	// Materialize what the page is about to link to, so a fresh account's home
+	// is browsable instead of a 404 (see ensureBuiltinRoot).
+	r.ensureBuiltinRoot(resource.ScopeHome, "", username)
 	out := []ResourceScope{{Scope: resource.ScopeHome, Name: "我的 home", Kind: "home", Mode: "rw"}}
 
 	manifests, err := r.VisibleManifests(username)
@@ -111,6 +150,7 @@ func (r *Reader) ResourceScopes(username string) ([]ResourceScope, error) {
 		if name == "" {
 			name = t.ID
 		}
+		r.ensureBuiltinRoot(resource.ScopeWorkspace, t.ID, username)
 		out = append(out, ResourceScope{
 			Scope: resource.ScopeWorkspace,
 			Name:  "工作区 · " + name,
@@ -140,6 +180,13 @@ func (r *Reader) ResourceScopes(username string) ([]ResourceScope, error) {
 // The returned view never contains a host path; callers that need the bytes ask
 // OpenResource, so the jail stays the only mapper.
 func (r *Reader) ResolveResource(username string, req ResourceRequest) (*ResourceView, error) {
+	// A scope root exists by definition, so a direct link to it must work on a
+	// fresh account even before anything created it (the chooser does the same;
+	// without this, /view?src=.../home was a 404 until the chooser had been
+	// visited once). Subdirectories are not created here — only the root.
+	if rel := strings.Trim(strings.TrimSpace(req.Path), "/"); rel == "" || rel == "." {
+		r.ensureBuiltinRoot(req.Scope, req.Tool, username)
+	}
 	spec, root, mode, err := r.resourceSpec(username, req)
 	if err != nil {
 		return nil, err
