@@ -505,6 +505,169 @@ func (c *Controller) Rerun(ident agenttoken.Identity, needle string) (*SubmitRes
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+// flow runs: cancel / resume from the web (ADR-031)
+// ─────────────────────────────────────────────────────────────────────────
+
+// FlowRunAction is the result of a web-side resume/cancel.
+type FlowRunAction struct {
+	RunID   string `json:"runId"`
+	Action  string `json:"action"`
+	State   string `json:"state,omitempty"`
+	Stopped int    `json:"stopped,omitempty"`
+	Note    string `json:"note,omitempty"`
+}
+
+// flowRunnerFor builds the flow executor for one user, wired exactly like
+// runFlow's: same runner, same admission, same policy.
+func (c *Controller) flowRunnerFor(user string, concurrency int) (*flowrun.Runner, error) {
+	runner, err := c.runnerFor(user)
+	if err != nil {
+		return nil, err
+	}
+	return flowrun.New(flowrun.Options{
+		ConfigDir:   c.opts.ConfigDir,
+		DataDir:     config.DataDir(c.opts.ConfigDir),
+		ToolsDir:    c.opts.ToolsDir,
+		FlowsDir:    c.opts.FlowsDir,
+		User:        user,
+		Runner:      runner,
+		Policy:      policyFor(c.opts.Grants),
+		Concurrency: concurrency,
+		Admit: func(ctx context.Context, u flow.Unit) (*flowrun.Admission, error) {
+			if u.Tool == nil {
+				return nil, fmt.Errorf("%w: flow unit has no tool", ErrBadRequest)
+			}
+			res, err := c.admit(user, u.Tool, &job.Job{Params: u.Params}, "")
+			if err != nil {
+				return nil, err
+			}
+			return &flowrun.Admission{Release: res.Release, Bind: res.Bind}, nil
+		},
+		Log: func(format string, a ...any) { log.Printf("[srcos] flow "+format, a...) },
+	}), nil
+}
+
+// CancelFlow stops a run the caller owns: the same three steps as `flow cancel`
+// (flag, stop in-flight jobs, mark the record), in the same order.
+func (c *Controller) CancelFlow(ident agenttoken.Identity, runID string) (res *FlowRunAction, err error) {
+	runID = strings.TrimSpace(runID)
+	defer func() {
+		ev := audit.NewEvent(ident.AuditActor(), "cancel_flow")
+		if res != nil {
+			ev = ev.WithTarget("flow", runID, "").WithRefs(map[string]string{"run": res.RunID})
+		}
+		c.recordAudit(ev, err)
+	}()
+	if !flow.ValidRunID(runID) {
+		return nil, fmt.Errorf("%w: invalid run id", ErrBadRequest)
+	}
+	dataDir := config.DataDir(c.opts.ConfigDir)
+	record, err := flowrun.LoadRunRecord(dataDir, ident.User, runID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: run %s", ErrNotFound, runID)
+	}
+	// Same scope rule as running: cancelling a run means stopping the tools it
+	// uses, so the credential needs submit for each of them.
+	if strings.TrimSpace(c.opts.FlowsDir) == "" {
+		return nil, fmt.Errorf("%w: no flow directory is configured", ErrUnavailable)
+	}
+	f, ferr := flow.Find(c.opts.FlowsDir, record.FlowID)
+	if ferr != nil {
+		// A removed flow must not block cancelling its runs: the record's job
+		// ids are enough to stop them.
+		f = &flow.Flow{ID: record.FlowID}
+	}
+	for _, node := range f.Nodes {
+		toolID := node.Tool
+		if at := strings.IndexByte(toolID, '@'); at >= 0 {
+			toolID = toolID[:at]
+		}
+		if !ident.CanSubmitTool(toolID) {
+			return nil, fmt.Errorf("%w: this credential may not control flow %s: it uses tool %s%s", ErrForbidden, f.ID, toolID, allowlistHint(ident))
+		}
+	}
+	ex, rerr := c.flowRunnerFor(ident.User, 0)
+	if rerr != nil {
+		return nil, rerr
+	}
+	if werr := flow.RequestCancel(dataDir, flow.CancelPath(dataDir, ident.User, runID)); werr != nil {
+		return nil, fmt.Errorf("could not write the cancel flag: %w", werr)
+	}
+	stopped, serr := ex.StopRun(context.Background(), f, runID)
+	if record.State == flow.RunRunning {
+		record.State = flow.RunCancelled
+		record.EndedAt = time.Now().UTC()
+		if err := flow.SaveRun(dataDir, flow.RecordPath(dataDir, ident.User, runID), record); err != nil {
+			return nil, err
+		}
+	}
+	out := &FlowRunAction{RunID: runID, Action: "cancel", State: record.State, Stopped: stopped}
+	if serr != nil {
+		out.Note = "cancel was requested, but some jobs could not be stopped: " + serr.Error()
+	}
+	return out, nil
+}
+
+// ResumeFlow continues a run from its archived sample table, exactly as
+// `flow resume` does, including the shared refusal rule (live owner, cancel
+// flag).
+func (c *Controller) ResumeFlow(ident agenttoken.Identity, runID string) (res *FlowRunAction, err error) {
+	runID = strings.TrimSpace(runID)
+	defer func() {
+		ev := audit.NewEvent(ident.AuditActor(), "resume_flow")
+		if res != nil {
+			ev = ev.WithTarget("flow", runID, "").WithRefs(map[string]string{"run": res.RunID})
+		}
+		c.recordAudit(ev, err)
+	}()
+	if !flow.ValidRunID(runID) {
+		return nil, fmt.Errorf("%w: invalid run id", ErrBadRequest)
+	}
+	if strings.TrimSpace(c.opts.FlowsDir) == "" {
+		return nil, fmt.Errorf("%w: no flow directory is configured", ErrUnavailable)
+	}
+	dataDir := config.DataDir(c.opts.ConfigDir)
+	record, err := flowrun.LoadRunRecord(dataDir, ident.User, runID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: run %s", ErrNotFound, runID)
+	}
+	if reason := flowrun.ResumeBlocked(dataDir, record); reason != "" {
+		return nil, fmt.Errorf("%w: %s", ErrBadRequest, reason)
+	}
+	f, err := flow.Find(c.opts.FlowsDir, record.FlowID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: flow %s", ErrNotFound, record.FlowID)
+	}
+	if err := f.ValidateAgainst(toolResolver(c.opts.ToolsDir)); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBadRequest, err)
+	}
+	for _, t := range flowTools(f) {
+		if !ident.CanSubmitTool(t) {
+			return nil, fmt.Errorf("%w: this credential may not resume flow %s: it uses tool %s%s", ErrForbidden, f.ID, t, allowlistHint(ident))
+		}
+	}
+	samples, err := flow.LoadSamples(flow.RunDir(dataDir, ident.User, runID) + "/" + flow.SamplesCopyName)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the run's archived sample table is unreadable: %v", ErrBadRequest, err)
+	}
+	ex, rerr := c.flowRunnerFor(ident.User, 0)
+	if rerr != nil {
+		return nil, rerr
+	}
+	units, _, err := ex.Plan(f, samples, record.Params, runID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBadRequest, err)
+	}
+	// The resume outlives this request for the same reason a submission does.
+	go func() {
+		if rerr := ex.Run(context.Background(), f, units, record, samples, flow.RunDir(dataDir, ident.User, runID)); rerr != nil {
+			log.Printf("[srcos] flow resume %s failed: %v", runID, rerr)
+		}
+	}()
+	return &FlowRunAction{RunID: runID, Action: "resume", State: record.State}, nil
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // start a service
 // ─────────────────────────────────────────────────────────────────────────
 
@@ -778,6 +941,14 @@ func (c *Controller) RunFlow(ident agenttoken.Identity, req FlowRunRequest) (res
 		StartedAt:   time.Now().UTC(),
 	}
 	runDir := flow.RunDir(config.DataDir(c.opts.ConfigDir), ident.User, runID)
+	// Archive the definition this run was started from (ADR-031). It goes to
+	// data/flow-defs (NOT the run directory, which is mounted read-write into
+	// sandboxes): the archive is a monitoring fact the tools cannot rewrite.
+	// A failure is logged, not fatal: the run itself is still valid, and the
+	// page will honestly say "definition not archived".
+	if aerr := flow.ArchiveFlow(flow.FlowDefsRoot(config.DataDir(c.opts.ConfigDir)), ident.User, runID, f); aerr != nil {
+		log.Printf("[srcos] flow %s: could not archive the definition: %v", runID, aerr)
+	}
 	// Persist the record before returning so the run is immediately visible to
 	// `flow status` and to the resume path (Run re-saves it as it progresses).
 	// The directory has to exist first: the record is written atomically through

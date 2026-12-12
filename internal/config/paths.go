@@ -198,6 +198,18 @@ func FlowRunsDir(configDir, user string) string {
 	return filepath.Join(DataDir(configDir), "flows", user)
 }
 
+// FlowDefsDir is where a run's flow definition snapshot is archived
+// (data/flow-defs/<user>/<run>/flow.yaml, ADR-031).
+//
+// It is deliberately OUTSIDE data/flows/<user>: that tree is mounted read-write
+// at /flow in every sandbox (runtime/run.go), so a definition stored there could
+// be rewritten by the very tools it describes — along with its own run record.
+// The archive is a monitoring fact; it lives where the monitored process cannot
+// reach it.
+func FlowDefsDir(configDir, user string) string {
+	return filepath.Join(DataDir(configDir), "flow-defs", user)
+}
+
 // InstanceTokenPath is where a hosted agent's instance credential is written.
 //
 // It deliberately lives outside the virtual home. Every instance of one SRCOS

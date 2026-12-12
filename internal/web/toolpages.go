@@ -24,9 +24,31 @@ import (
 // any per-surface work (ADR-018).
 
 // ToolsPage lists the tools a user may use.
-func ToolsPage(siteTitle, username string, tools []*tool.Tool, requestable []inspect.ToolView) string {
+//
+// UI review P1-2 (borrowed from Galaxy): a search box and kind grouping, so the
+// catalogue reads as "what can I do" rather than a flat developer listing. The
+// builder metadata (backend/sandbox/digest) moves to the tool's own page; the
+// list keeps name, kind and description.
+func ToolsPage(siteTitle, username string, tools []*tool.Tool, requestable []inspect.ToolView, query string) string {
 	var b strings.Builder
 	b.WriteString(`<main class="wrap"><h1>工具</h1>`)
+
+	q := strings.TrimSpace(query)
+	if len(tools) > 0 {
+		// Search is a plain GET form: shareable URL, works without JavaScript.
+		fmt.Fprintf(&b, `<form class="tool-search" method="GET" action="/tools">
+  <input type="text" name="q" value="%s" placeholder="搜索工具名 / id / 描述…">
+  <button type="submit">搜索</button>
+  %s
+</form>`, esc(q), ternary(q != "", `<a href="/tools">清除</a>`, ""))
+	}
+
+	filtered := tools[:0:0]
+	for _, t := range tools {
+		if q == "" || toolMatches(t, q) {
+			filtered = append(filtered, t)
+		}
+	}
 
 	if len(tools) == 0 {
 		b.WriteString(`<p class="muted">当前没有已注册且对你授权的工具。</p>`)
@@ -34,22 +56,44 @@ func ToolsPage(siteTitle, username string, tools []*tool.Tool, requestable []ins
 			b.WriteString(`<p class="muted">管理员可以查看 <code>docs/tool-spec.md</code> 了解如何注册一个工具。</p></main>`)
 			return PageShell(siteTitle, "工具", b.String())
 		}
+	} else if len(filtered) == 0 {
+		fmt.Fprintf(&b, `<p class="muted">没有匹配「%s」的工具。<a href="/tools">清除搜索</a></p></main>`, esc(q))
+		return PageShell(siteTitle, "工具", b.String())
 	} else {
-		b.WriteString(`<div class="cards">`)
-		for _, t := range tools {
-			kind := string(t.Kind)
-			if t.Description == "" {
-				t.Description = t.Name
+		// Group by kind: a service is "start and open it", a task is "run it";
+		// mixing them in one list blurs the one distinction that changes what a
+		// user does next.
+		for _, group := range []struct {
+			kind        tool.Kind
+			title, hint string
+		}{
+			{tool.KindService, "常驻服务", "启动后得到地址，打开即用（Jupyter / Shiny / 面板）。"},
+			{tool.KindTask, "一次性任务", "提交后跑完即止，产物在任务详情页。"},
+		} {
+			var members []*tool.Tool
+			for _, t := range filtered {
+				if t.Kind == group.kind {
+					members = append(members, t)
+				}
 			}
-			fmt.Fprintf(&b, `<a class="card" href="/tools/%s">
+			if len(members) == 0 {
+				continue
+			}
+			fmt.Fprintf(&b, `<h2 class="tool-group">%s <span class="tool-group-hint">%s</span></h2><div class="cards">`,
+				esc(group.title), esc(group.hint))
+			for _, t := range members {
+				desc := t.Description
+				if desc == "" {
+					desc = t.Name
+				}
+				fmt.Fprintf(&b, `<a class="card" href="/tools/%s">
   <div class="card-head"><span class="card-name">%s</span><span class="badge">%s</span></div>
   <div class="card-desc">%s</div>
-  <div class="card-meta">%s v%s · backend=%s · sandbox=%s</div>
-</a>`,
-				esc(t.ID), esc(t.Name), esc(kind), esc(t.Description),
-				esc(t.ID), esc(t.Version), esc(string(t.Backend)), esc(string(t.Sandbox)))
+  <div class="card-meta">%s</div>
+</a>`, esc(t.ID), esc(t.Name), esc(string(t.Kind)), esc(desc), esc(toolSubtitle(t)))
+			}
+			b.WriteString(`</div>`)
 		}
-		b.WriteString(`</div>`)
 	}
 
 	// Tools the user cannot use but may ask for (B3). A separate section on
@@ -60,7 +104,27 @@ func ToolsPage(siteTitle, username string, tools []*tool.Tool, requestable []ins
 		b.WriteString(toolsRequestScript)
 	}
 	b.WriteString(`</main>`)
-	return PageShell(siteTitle, "工具", b.String())
+	return PageShell(siteTitle, "工具", b.String()+toolsCSS)
+}
+
+// toolMatches reports whether a tool matches a free-text query (id, name or
+// description, case-insensitive).
+func toolMatches(t *tool.Tool, q string) bool {
+	q = strings.ToLower(q)
+	return strings.Contains(strings.ToLower(t.ID), q) ||
+		strings.Contains(strings.ToLower(t.Name), q) ||
+		strings.Contains(strings.ToLower(t.Description), q)
+}
+
+// toolSubtitle is the one-line fact a user needs before clicking: the version
+// label when the author gave one. Backend/sandbox/digest are builder details and
+// live on the tool page (P1-2).
+func toolSubtitle(t *tool.Tool) string {
+	v := strings.TrimSpace(t.Version)
+	if v == "" {
+		return t.ID
+	}
+	return t.ID + " v" + v
 }
 
 func toolsRequestableSection(rs []inspect.ToolView) string {
@@ -487,4 +551,16 @@ details.adv[open] summary { margin-bottom: 8px; }
 details.adv label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--text-muted); }
 details.adv input { width: 100%; max-width: 320px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--r-thumb); background: var(--bg); color: var(--text); font-size: 14px; box-sizing: border-box; }
 .adv-set { color: var(--accent); font-weight: 600; margin-left: 8px; font-size: 12.5px; }
+</style>`
+
+// toolsCSS is the catalogue page's own styles (search bar + kind groups). The
+// card grid itself comes from base.css; only the added controls need rules.
+const toolsCSS = `<style>
+.tool-search { display: flex; gap: 8px; align-items: center; margin: 16px 0 22px; flex-wrap: wrap; }
+.tool-search input { flex: 1; min-width: 220px; max-width: 420px; padding: 9px 14px; border: 1px solid var(--border); border-radius: var(--r-pill); background: var(--bg-panel); color: var(--text); font-size: 14px; }
+.tool-search button { padding: 9px 18px; border-radius: var(--r-pill); border: 1px solid var(--border); background: var(--bg-panel); color: var(--text); font-size: 13.5px; cursor: pointer; }
+.tool-search button:hover { background: var(--hover); }
+.tool-search a { font-size: 13px; color: var(--accent); text-decoration: none; }
+.tool-group { font-size: 13px; font-weight: 600; letter-spacing: .04em; color: var(--text-muted); margin: 24px 0 10px; padding-left: 4px; }
+.tool-group-hint { font-weight: 400; letter-spacing: 0; margin-left: 8px; font-size: 12px; }
 </style>`

@@ -606,6 +606,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/tasks", s.handleTasksPage)
 	mux.HandleFunc("/tasks/", s.handleTaskPage)
 
+	// The user's own flow runs (ADR-031): what they started, drawn from the
+	// definition archived at start time. Read-only monitoring plus the same
+	// resume/cancel the CLI offers.
+	mux.HandleFunc("/flows", s.handleFlowsPage)
+	mux.HandleFunc("/flows/", s.handleFlowRunPage)
+
 	// Self-service agent tokens (ADR-019): a user mints the credential their
 	// agent / MCP client carries, instead of asking an administrator.
 	mux.HandleFunc("/tokens", s.handleTokensPage)

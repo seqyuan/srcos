@@ -326,7 +326,8 @@ func (s *Server) handleToolsPage(w http.ResponseWriter, r *http.Request) {
 	if rerr != nil {
 		log.Printf("[srcos] requestable tools: %v", rerr)
 	}
-	sendHTML(w, 200, web.ToolsPage(s.siteTitle, username, tools, requestable))
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	sendHTML(w, 200, web.ToolsPage(s.siteTitle, username, tools, requestable, q))
 }
 
 // handleRequestsPage shows a user their own access requests and their outcome.
@@ -581,8 +582,15 @@ func (s *Server) handleTasksPage(w http.ResponseWriter, r *http.Request) {
 	}
 	toolFilter := strings.TrimSpace(r.URL.Query().Get("tool"))
 	kindFilter := strings.TrimSpace(r.URL.Query().Get("kind"))
+	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
+	nameQuery := strings.TrimSpace(r.URL.Query().Get("name"))
 
-	views, err := s.reader().Instances(username, toolFilter, kindFilter)
+	views, err := s.reader().InstancesFiltered(username, inspect.InstanceFilter{
+		Tool:   toolFilter,
+		Kind:   kindFilter,
+		Status: statusFilter,
+		Name:   nameQuery,
+	})
 	if err != nil {
 		sendHTML(w, api.ErrorStatus(err), web.NoticePage(s.siteTitle, "读不到任务列表", err.Error(), "/", "返回仪表盘"))
 		return
@@ -596,7 +604,7 @@ func (s *Server) handleTasksPage(w http.ResponseWriter, r *http.Request) {
 	for _, t := range tools {
 		names = append(names, t.ID)
 	}
-	sendHTML(w, 200, web.TasksPage(s.siteTitle, views, names, toolFilter, kindFilter))
+	sendHTML(w, 200, web.TasksPage(s.siteTitle, views, names, toolFilter, kindFilter, statusFilter, nameQuery))
 }
 
 // handleTaskPage renders one instance: metadata, artifacts, and the log tail.
@@ -640,6 +648,52 @@ func (s *Server) handleTaskPage(w http.ResponseWriter, r *http.Request) {
 		tail = ""
 	}
 	sendHTML(w, 200, web.TaskPage(s.siteTitle, *view, artifacts, tail))
+}
+
+// handleFlowsPage lists the caller's own flow runs (ADR-031).
+func (s *Server) handleFlowsPage(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/flows" && r.URL.Path != "/flows/" {
+		s.handleFlowRunPage(w, r)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.NotFound(w, r)
+		return
+	}
+	username, ok := s.requireUserPage(w, r)
+	if !ok {
+		return
+	}
+	runs, err := s.reader().FlowRuns(username)
+	if err != nil {
+		sendHTML(w, api.ErrorStatus(err), web.NoticePage(s.siteTitle, "读不到流程运行", err.Error(), "/", "返回仪表盘"))
+		return
+	}
+	sendHTML(w, 200, web.FlowsPage(s.siteTitle, username, runs))
+}
+
+// handleFlowRunPage renders one run. Scope is the caller's own run directory:
+// another user's run id is a 404, never a 403.
+func (s *Server) handleFlowRunPage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.NotFound(w, r)
+		return
+	}
+	username, ok := s.requireUserPage(w, r)
+	if !ok {
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/flows/")
+	if id == "" || strings.ContainsAny(id, "/\\") || strings.Contains(id, "..") {
+		http.NotFound(w, r)
+		return
+	}
+	run, err := s.reader().FlowRun(username, id)
+	if err != nil {
+		sendHTML(w, api.ErrorStatus(err), web.NoticePage(s.siteTitle, "找不到这个流程运行", err.Error(), "/flows", "返回流程运行"))
+		return
+	}
+	sendHTML(w, 200, web.FlowRunPage(s.siteTitle, username, *run))
 }
 
 // reader is the read-only view of the platform, shared with the API and MCP

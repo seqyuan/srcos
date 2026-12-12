@@ -1032,5 +1032,87 @@ printf '%s' "$FORM_HTML" | grep -q '核' || fail "quota line lacks the CPU dimen
 printf '%s' "$FORM_HTML" | grep -q '高级选项' || fail "resources are not under an advanced section"
 pass "表单显示配额/占用，资源收进高级选项"
 
+# ── 29. 用户侧流程运行页 + resume/cancel（ADR-031）──────────────
+step 29 "用户侧 /flows 页面与 resume/cancel 端点（ADR-031）"
+# A run WITH an archived definition: the page must draw the graph from it.
+ARUN=e2e-run-archived
+mkdir -p "$DATA/flows/$USER_NAME/runs/$ARUN/nodes/count"
+cat > "$DATA/flows/$USER_NAME/runs/$ARUN/flowrun.yaml" <<YAML
+flow_id: e2e-flow
+flow_version: 1.0.0
+user: $USER_NAME
+id: $ARUN
+samples: 1
+state: failed
+started_at: 2026-12-01T00:00:00Z
+ended_at: 2026-12-01T00:01:00Z
+nodes:
+  - id: count
+    state: succeeded
+    attempts: 1
+  - id: qc
+    state: failed
+    attempts: 2
+YAML
+mkdir -p "$DATA/flow-defs/$USER_NAME/$ARUN"
+cat > "$DATA/flow-defs/$USER_NAME/$ARUN/flow.yaml" <<YAML
+schemaVersion: 1
+id: e2e-flow
+version: 1.0.0
+name: E2E flow
+nodes:
+  - {id: count, tool: demo}
+  - {id: qc, tool: demo, depends_on: [count]}
+YAML
+
+FLOWS_HTML="$(curl -fsS -b "$CJ" "$BASE/flows")" || fail "/flows is not 200"
+printf '%s' "$FLOWS_HTML" | grep -q "$ARUN" || fail "/flows does not list the archived run"
+RUN_HTML="$(curl -fsS -b "$CJ" "$BASE/flows/$ARUN")" || fail "/flows/<id> is not 200"
+printf '%s' "$RUN_HTML" | grep -q '<svg' || fail "the run page does not draw the DAG"
+printf '%s' "$RUN_HTML" | grep -q '定义未归档' && fail "an archived run must not claim the definition is missing"
+pass "归档的运行画出执行图"
+
+# The interrupted run written at setup has NO archive: the page must say so and
+# must not draw a graph from today's flow.yaml.
+NARCH_HTML="$(curl -fsS -b "$CJ" "$BASE/flows/e2e-run-interrupted")" || fail "/flows/<interrupted> is not 200"
+printf '%s' "$NARCH_HTML" | grep -q '定义未归档' || fail "an unarchived run must say the definition is not archived"
+printf '%s' "$NARCH_HTML" | grep -q '<svg' && fail "an unarchived run must not draw a graph"
+pass "未归档的运行不画图，并说明原因"
+
+# Cancel a (dead-owner) running run through the web endpoint: the flag lands,
+# the record is cancelled, and the audit records it.
+CRUN=e2e-run-to-cancel
+mkdir -p "$DATA/flows/$USER_NAME/runs/$CRUN"
+cat > "$DATA/flows/$USER_NAME/runs/$CRUN/flowrun.yaml" <<YAML
+flow_id: e2e-flow
+user: $USER_NAME
+id: $CRUN
+samples: 1
+state: running
+started_at: 2026-12-01T00:00:00Z
+owner_pid: 999999
+owner_start: 1
+nodes:
+  - id: count
+    state: running
+YAML
+RESP="$(curl -s -w '\n%{http_code}' -b "$CJ" -X POST "$BASE/api/flows/runs/$CRUN/cancel" \
+  -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{}')"
+code="$(printf '%s' "$RESP" | tail -1)"
+[ "$code" = "202" ] || fail "flow cancel = $code: $(printf '%s' "$RESP" | head -1)"
+grep -q '^state: cancelled' "$DATA/flows/$USER_NAME/runs/$CRUN/flowrun.yaml" \
+  || fail "the cancelled run was not marked cancelled"
+grep -rq '"action":"cancel_flow"' "$AUDDIR" 2>/dev/null || fail "flow cancel not audited"
+pass "网页 cancel 写标志并标记记录，且入审计"
+
+# Resume on a cancelled run must be refused by the shared rule (its cancel flag
+# stays); the API surfaces that as a 400 with the reason.
+RESP="$(curl -s -w '\n%{http_code}' -b "$CJ" -X POST "$BASE/api/flows/runs/$CRUN/resume" \
+  -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{}')"
+code="$(printf '%s' "$RESP" | tail -1)"
+[ "$code" = "400" ] || fail "resume of a cancelled run = $code, want 400"
+printf '%s' "$RESP" | head -1 | grep -qi 'cancel' || fail "the refusal must name the cancel flag"
+pass "已取消的运行拒绝 resume（与 CLI 同一条规则）"
+
 echo
-printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor → svc reconcile 退出码 → job list 过滤 → 提交事实/重跑 → 首页聚合 → 表单配额\n'
+printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor → svc reconcile 退出码 → job list 过滤 → 提交事实/重跑 → 首页聚合 → 表单配额 → 流程运行页\n'

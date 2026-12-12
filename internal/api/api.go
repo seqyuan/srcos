@@ -323,9 +323,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) bool {
 		h.handleRevokeToken(w, r, ident, strings.TrimPrefix(path, "/api/tokens/"))
 
 	// Running a flow: the same write scope, checked per tool the flow uses.
-	case strings.HasPrefix(path, "/api/flows/") && r.Method == "POST":
+	case strings.HasPrefix(path, "/api/flows/"):
+		// Resume/cancel of one run (ADR-031); the run list itself is a page.
+		if runID, action, ok := flowRunActionID(path); ok && r.Method == "POST" {
+			h.handleFlowRunAction(w, r, ident, runID, action)
+			return true
+		}
+		if r.Method != "POST" {
+			writeJSON(w, 404, map[string]string{"error": "not found"})
+			return true
+		}
 		id, ok := flowRunID(path)
 		if !ok {
+			// A non-action path under /api/flows/runs/ is a 404, not a flow id.
 			writeJSON(w, 404, map[string]string{"error": "not found"})
 			return true
 		}

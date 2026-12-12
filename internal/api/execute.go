@@ -142,6 +142,48 @@ func jobCancelID(path string) (string, bool) {
 	return cleanID(id, ok)
 }
 
+// flowRunActionID extracts (runID, action) from
+// /api/flows/runs/<id>/{resume,cancel} (ADR-031). The shape is fixed for the
+// same reason the job endpoints are: an id is one segment.
+func flowRunActionID(path string) (runID, action string, ok bool) {
+	rest, ok := strings.CutPrefix(path, "/api/flows/runs/")
+	if !ok {
+		return "", "", false
+	}
+	for _, a := range []string{"resume", "cancel"} {
+		if id, hit := strings.CutSuffix(rest, "/"+a); hit {
+			if id == "" || strings.ContainsAny(id, "/\\") || strings.Contains(id, "..") {
+				return "", "", false
+			}
+			return id, a, true
+		}
+	}
+	return "", "", false
+}
+
+// handleFlowRunAction is the web counterpart of `flow resume` / `flow cancel`:
+// the decision lives in execute (same rule, same audit), this is the spelling.
+func (h *Handler) handleFlowRunAction(w http.ResponseWriter, r *http.Request, ident agenttoken.Identity, runID, action string) {
+	var (
+		res *execute.FlowRunAction
+		err error
+	)
+	switch action {
+	case "resume":
+		res, err = h.opts.Execute.ResumeFlow(ident, runID)
+	case "cancel":
+		res, err = h.opts.Execute.CancelFlow(ident, runID)
+	default:
+		writeJSON(w, 404, map[string]string{"error": "not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, ErrorStatus(err), map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, res)
+}
+
 // jobRerunID extracts the instance id from /api/jobs/<id>/rerun (ADR-030).
 func jobRerunID(path string) (string, bool) {
 	rest, ok := strings.CutPrefix(path, "/api/jobs/")

@@ -102,21 +102,55 @@ func viewFromInstance(i *runtime.Instance) InstanceView {
 	return v
 }
 
+// InstanceFilter narrows an instance list. It is the one matching rule for
+// every surface (REST query, task page form, snapshot consumers), so a filter
+// cannot mean two things in two places.
+type InstanceFilter struct {
+	Tool   string // exact tool id
+	Kind   string // task | service
+	Status string // exact state (pending/running/succeeded/…)
+	Name   string // case-insensitive substring of the display name or id
+}
+
+// Matches reports whether one instance passes the filter.
+func (f InstanceFilter) Matches(v InstanceView) bool {
+	if f.Tool != "" && v.Tool != f.Tool {
+		return false
+	}
+	if f.Kind != "" && v.Kind != f.Kind {
+		return false
+	}
+	if f.Status != "" && v.State != f.Status {
+		return false
+	}
+	if f.Name != "" {
+		q := strings.ToLower(f.Name)
+		if !strings.Contains(strings.ToLower(v.Name), q) && !strings.Contains(strings.ToLower(v.ID), q) {
+			return false
+		}
+	}
+	return true
+}
+
 // Instances lists this user's instances, newest first, optionally filtered.
 func (r *Reader) Instances(username, toolFilter, kindFilter string) ([]InstanceView, error) {
+	return r.InstancesFiltered(username, InstanceFilter{Tool: toolFilter, Kind: kindFilter})
+}
+
+// InstancesFiltered is Instances with the full filter (status/name added by
+// the UI review P1-4).
+func (r *Reader) InstancesFiltered(username string, f InstanceFilter) ([]InstanceView, error) {
 	records, err := r.records(username)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]InstanceView, 0, len(records))
 	for _, i := range records {
-		if toolFilter != "" && i.Tool != toolFilter {
+		v := viewFromInstance(i)
+		if !f.Matches(v) {
 			continue
 		}
-		if kindFilter != "" && i.Kind != kindFilter {
-			continue
-		}
-		out = append(out, viewFromInstance(i))
+		out = append(out, v)
 	}
 	return out, nil
 }

@@ -56,7 +56,7 @@ func stateMeta(state string) taskStateMeta {
 }
 
 // TasksPage lists the user's instances, newest first.
-func TasksPage(siteTitle string, views []inspect.InstanceView, tools []string, toolFilter, kindFilter string) string {
+func TasksPage(siteTitle string, views []inspect.InstanceView, tools []string, toolFilter, kindFilter, statusFilter, nameQuery string) string {
 	var b strings.Builder
 	b.WriteString(tasksCSS)
 	b.WriteString(`<main class="wrap tk">`)
@@ -72,18 +72,19 @@ func TasksPage(siteTitle string, views []inspect.InstanceView, tools []string, t
 	fmt.Fprintf(&b, `<p class="muted">共 %d 个实例，其中 %d 个未结束。点任务名看详情与实时日志。</p>`, len(views), live)
 
 	// Filters as a plain GET form: no JavaScript, and the URL is shareable.
-	// A 30-second reload is offered rather than imposed, because it would
-	// otherwise reset the scroll position while someone reads the list.
 	b.WriteString(`<form class="tk-filter" method="GET" action="/tasks">`)
 	fmt.Fprintf(&b, `<label>工具 <select name="tool">%s</select></label>`,
 		selectOptions(append([]string{""}, tools...), append([]string{"所有工具"}, tools...), toolFilter))
 	fmt.Fprintf(&b, `<label>类型 <select name="kind">%s</select></label>`,
 		selectOptions([]string{"", "task", "service"}, []string{"全部", "任务", "常驻服务"}, kindFilter))
+	fmt.Fprintf(&b, `<label>状态 <select name="status">%s</select></label>`,
+		selectOptions([]string{"", "pending", "running", "succeeded", "failed", "stopped"},
+			[]string{"全部", "排队中", "运行中", "成功", "失败", "已停止"}, statusFilter))
+	fmt.Fprintf(&b, `<label>名称 <input type="text" name="name" value="%s" placeholder="任务名或实例 id"></label>`, esc(nameQuery))
 	b.WriteString(`<button type="submit">筛选</button><a href="/tasks">清除</a></form>`)
 
 	if len(views) == 0 {
-		b.WriteString(`<p class="muted tk-empty">还没有任务。用 <a href="/tools">工具</a> 页提交一个，或执行
-<code>srcos job submit</code>。</p></main>`)
+		b.WriteString(`<p class="muted tk-empty">没有匹配的实例。用 <a href="/tools">工具</a> 页提交一个，或调整筛选。</p></main>`)
 		return PageShell(siteTitle, "任务", b.String())
 	}
 
@@ -115,18 +116,51 @@ func TasksPage(siteTitle string, views []inspect.InstanceView, tools []string, t
   <td><a href="%s">%s</a></td>
   <td class="mono">%s</td>
   <td class="mono">%s</td>
-  <td class="mono">%s</td>
+  <td class="mono" title="%s">%s</td>
   <td class="mono">%s</td>
   <td><a href="%s#log">日志</a></td>
 </tr>`,
 			esc(m.Class), esc(m.Label),
 			esc(v.Tool), esc(v.Tool),
 			esc(detail), esc(name),
-			esc(duration), esc(exit), esc(humanTime(v.StartedAt)), esc(outputs),
+			esc(duration), esc(exit), esc(humanTime(v.StartedAt)), esc(relTime(v.StartedAt)), esc(outputs),
 			esc(detail))
 	}
 	b.WriteString(`</tbody></table></div></main>`)
+	// Auto-refresh only while something in the current view is unfinished, and
+	// never faster than 30s (UI review P1-4): a finished list is a document,
+	// not a dashboard, and a reload storm is self-inflicted load.
+	if live > 0 {
+		return PageShell(siteTitle, "任务", `<meta http-equiv="refresh" content="30">`+b.String())
+	}
 	return PageShell(siteTitle, "任务", b.String())
+}
+
+// relTime renders a start instant as a coarse relative phrase for the list
+// (the detail page keeps the absolute time). Empty/invalid input stays "—".
+func relTime(rfc3339 string) string {
+	if rfc3339 == "" {
+		return "—"
+	}
+	t, err := time.Parse(time.RFC3339, rfc3339)
+	if err != nil {
+		return rfc3339
+	}
+	d := time.Since(t)
+	switch {
+	case d < 0:
+		return t.Local().Format("01-02 15:04")
+	case d < time.Minute:
+		return "刚刚"
+	case d < time.Hour:
+		return fmt.Sprintf("%d 分钟前", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%d 小时前", int(d.Hours()))
+	case d < 7*24*time.Hour:
+		return fmt.Sprintf("%d 天前", int(d.Hours()/24))
+	default:
+		return t.Local().Format("01-02 15:04")
+	}
 }
 
 // TaskPage renders one instance: what it is, what it produced, and its log.
@@ -263,6 +297,9 @@ func TaskPage(siteTitle string, view inspect.InstanceView, artifacts []inspect.A
 			link := ""
 			if a.Exists && a.Addr != "" {
 				link = fmt.Sprintf(`<a href="/view?src=%s">预览</a>`, url.QueryEscape(a.Addr))
+				if !a.IsDir {
+					link += fmt.Sprintf(` · <a href="/api/resources/raw?src=%s&amp;download=1">下载</a>`, url.QueryEscape(a.Addr))
+				}
 			}
 			fmt.Fprintf(&b, `<tr><td class="mono">%s</td><td>%s</td><td class="mono">%s</td><td>%s</td></tr>`,
 				esc(a.Path), status, esc(size), link)
@@ -278,8 +315,9 @@ func TaskPage(siteTitle string, view inspect.InstanceView, artifacts []inspect.A
 	fmt.Fprintf(&b, `<div class="tk-log-head">
   <span class="tk-live" id="live-ind">● 实时</span>
   <a href="/api/jobs/%s/logs" target="_blank" rel="noopener noreferrer">完整尾部</a>
+  <a href="/api/jobs/%s/logs?download=1">下载日志</a>
   <label class="tk-auto"><input type="checkbox" id="autoscroll" checked> 自动滚动</label>
-</div>`, esc(url.PathEscape(view.ID)))
+</div>`, esc(url.PathEscape(view.ID)), esc(url.PathEscape(view.ID)))
 	if strings.TrimSpace(logTail) == "" {
 		b.WriteString(`<pre class="tk-log-pre" id="log">（暂无输出）</pre>`)
 	} else {

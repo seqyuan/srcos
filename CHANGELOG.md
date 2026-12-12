@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased — UI 评审 P1：流程运行页、目录搜索、列表体验
+
+- **用户侧 `/flows` 运行页（ADR-031）**：运行列表 + 单运行详情。执行图是**服务端 SVG**
+  （无 JS 也能读），节点按状态着色，每个节点链到它的任务。图**按运行启动时归档的
+  flow.yaml 渲染**，归档在 `data/flow-defs/<user>/<run>/`（**不在** 沙箱 rw 挂载的
+  `data/flows` 里）——不拿今天的定义冒充历史；未归档的旧运行明确标注且不画图。
+  `POST /api/flows/runs/<id>/resume|cancel` 与 `srcos flow resume|cancel` 同一实现
+  （`flowrun.ResumeBlocked` 同一条拒绝规则），入审计（`resume_flow` / `cancel_flow`）。
+  Go 侧拓扑分层是 `webui/src/layout.ts` 的移植，用固定向量锁定两边一致。
+- **工具目录搜索/分组（P1-2）**：GET 搜索框（id/名称/描述）+ 按 task/service 分组，
+  开发者元数据（backend/sandbox）不再出现在列表。
+- **任务与产物体验（P1-4）**：列表新增状态筛选与名称搜索（`inspect.InstanceFilter`，
+  与 `/api/jobs?status=&name=` 同一条规则）、相对时间、仅在存在未结束实例时 30s 自刷新；
+  产物加**下载**链（`/api/resources/raw?download=1`，附件而非内联）、日志下载
+  （`/api/jobs/<id>/logs?download=1`，日志不在任何资源 scope 内，不能走 raw 端点）。
+- 验证：新增 inspect/web 单测与 e2e 第 29 步（归档定义→画图 / 未归档→不画图并说明 /
+  cancel→标记+审计 / resume 被 cancel flag 拒绝），bwrap 与降级沙箱均通过。
+
 ## Unreleased — UI 评审 P0：让执行的事实可见
 
 - **提交事实入实例记录（ADR-030）**：`params` / `tool_version` / `requested_walltime` /

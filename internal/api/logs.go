@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -43,6 +44,12 @@ func (h *Handler) handleLogs(w http.ResponseWriter, r *http.Request, username, i
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
+		// ?download=1: the log as an attachment (UI review P1-4). Logs live
+		// outside every resource scope, so this read endpoint is their only
+		// download door — the same permission check as the tail itself.
+		if r.URL.Query().Get("download") == "1" {
+			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": id + ".log"}))
+		}
 		_, _ = io.WriteString(w, text)
 		return
 	}

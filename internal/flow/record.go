@@ -174,6 +174,63 @@ func SaveRun(root, path string, r *Run) error {
 	return nil
 }
 
+// DefName is the archived flow definition inside data/flow-defs/<user>/<run>/.
+const DefName = "flow.yaml"
+
+// DefDir is where one run's definition snapshot is archived (ADR-031).
+func DefDir(dataDir, user, runID string) string {
+	return filepath.Join(dataDir, "flow-defs", user, runID)
+}
+
+// DefPath is the archived definition file for one run.
+func DefPath(dataDir, user, runID string) string {
+	return filepath.Join(DefDir(dataDir, user, runID), DefName)
+}
+
+// FlowDefsRoot is the data directory holding every run's definition snapshot
+// (ADR-031). It sits beside data/flows, never inside it: /flow is mounted
+// read-write into sandboxes.
+func FlowDefsRoot(dataDir string) string {
+	return filepath.Join(dataDir, "flow-defs")
+}
+
+// ArchiveFlow copies the flow definition to <root>/<user>/<run>/flow.yaml.
+//
+// root is the flow-defs root (FlowDefsRoot), NOT the run directory: the run
+// directory is mounted read-write into sandboxes, so a definition kept there
+// could be rewritten by the tools it describes (ADR-031).
+func ArchiveFlow(root, user, runID string, f *Flow) error {
+	data, err := yaml.Marshal(f)
+	if err != nil {
+		return err
+	}
+	header := "# SRCOS 流程定义快照（ADR-031）\n" +
+		"#\n" +
+		"# 该运行启动时的 flow.yaml 副本，用于按当时的定义渲染历史运行。\n" +
+		"# 它不是版本控制：不 pin、不回滚；工具内容仍由外部 git/制品库管理。\n\n"
+	dir := filepath.Join(root, user, runID)
+	if err := safefs.MkdirAllBeneath(root, dir, 0o755); err != nil {
+		return err
+	}
+	return safefs.WriteFileBeneath(root, filepath.Join(dir, DefName), append([]byte(header), data...), 0o644)
+}
+
+// LoadArchivedFlow reads a run's definition snapshot. A missing file is
+// reported as such (the UI says "not archived"), never silently replaced by the
+// current flow.yaml — that would draw history as a structure it never ran.
+func LoadArchivedFlow(root, user, runID string) (*Flow, error) {
+	path := filepath.Join(root, user, runID, DefName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var f Flow
+	if err := yaml.Unmarshal(data, &f); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &f, nil
+}
+
 // LoadRun reads a run record.
 func LoadRun(path string) (*Run, error) {
 	data, err := os.ReadFile(path)

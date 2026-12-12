@@ -104,7 +104,13 @@ func (h *Handler) handleResourceRaw(w http.ResponseWriter, r *http.Request, user
 	}
 	w.Header().Set("Content-Type", rawContentType(name))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": name}))
+	// ?download=1 asks for an attachment instead of inline display (UI review
+	// P1-4): the same bytes, the same Jail, only the disposition differs.
+	disp := "inline"
+	if r.URL.Query().Get("download") == "1" {
+		disp = "attachment"
+	}
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disp, map[string]string{"filename": name}))
 	w.Header().Set("Cache-Control", "private, no-store")
 	http.ServeContent(w, r, name, fi.ModTime(), f)
 }

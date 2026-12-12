@@ -75,7 +75,7 @@ func TestTasksPageListsInstances(t *testing.T) {
 
 	// A filter that matches nothing renders the empty state rather than an error.
 	rec = srv.getAsBrowser(t, "alice", "/tasks?tool=nope")
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "还没有任务") {
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "没有匹配的实例") {
 		t.Errorf("empty filter = %d %s", rec.Code, rec.Body)
 	}
 }

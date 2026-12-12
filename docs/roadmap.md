@@ -920,6 +920,27 @@ SRCOS 注册用户的运行时视图全部由 SRCOS 构造：
 
 ---
 
+### ADR-031：历史 flow 运行按**归档的流程定义**渲染，归档在平台自有的不挂载目录
+
+- **背景**：UI 评审要加用户级 `/flows` 运行页（节点着色的 DAG）。但 `flow.Run` /
+  `NodeState` **不存边**，运行目录里只归档了 `samples.csv`。直接读当前 `flow.yaml` 会犯一个
+  真实的错：**管理员改了流程，历史运行会被画成新结构**（甚至画出它根本没跑过的节点）。
+- **决策**：`flow run` 启动时把当时的 `flow.yaml` 归档一份，`/flows` 按归档渲染历史运行。
+- **归档位置必须是平台自有的不挂载目录**：运行目录 `data/flows/<u>/runs/<run>/` 经 `/flow`
+  以 **rw** 挂进沙箱（工具可写），把定义放在那里等于让被监控对象改写监控依据（评审已核实
+  `run.go` 的 ReadWrite 挂载；与 claim 移出 workspace、`job.ValidID` 是同一课）。因此归档到
+  `data/flow-defs/<u>/<run>/flow.yaml`（`config.FlowDefsDir`，**不**进任何挂载表）。
+- **归档是快照，不是版本控制**（ADR-028 不变）：它只回答「这次运行当时被定义成什么样」，
+  不提供 pin / 回滚；工具包内容仍由外部 git 管理。
+- **对旧运行宽容**：没有归档的旧 run，页面明确标「定义未归档（本次运行早于 ADR-031）」
+  并只显示节点状态与依赖文字，**不**拿当前 flow.yaml 冒充历史。
+- **写操作仍是 CLI 语义**：`POST /api/flows/runs/<id>/resume|cancel` 复用 `flowrun.ResumeBlocked`
+  与写 cancel flag + `StopRun`，与 CLI 同一实现；进 Origin 校验名单并落审计。
+- **不做用户侧 flow 目录**（D3）：Grant 与 storages 都没有 flow 概念，用户只能看到
+  「自己起过的 run」；新增流程目录等于新开一张授权面，本阶段不开。
+
+---
+
 ## 6. 路线图
 
 ### Phase 0：基线 ✅

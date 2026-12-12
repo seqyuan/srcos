@@ -7,6 +7,7 @@ import (
 	"github.com/seqyuan/srcos/internal/agenttoken"
 	"github.com/seqyuan/srcos/internal/config"
 	"github.com/seqyuan/srcos/internal/execute"
+	"github.com/seqyuan/srcos/internal/inspect"
 	"github.com/seqyuan/srcos/internal/tool"
 )
 
@@ -67,9 +68,12 @@ func (h *Handler) handleListJobs(w http.ResponseWriter, r *http.Request, usernam
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "no instance store is configured on this host"})
 		return
 	}
-	views, err := h.reader().Instances(username,
-		strings.TrimSpace(r.URL.Query().Get("tool")),
-		strings.TrimSpace(r.URL.Query().Get("kind")))
+	views, err := h.reader().InstancesFiltered(username, inspect.InstanceFilter{
+		Tool:   strings.TrimSpace(r.URL.Query().Get("tool")),
+		Kind:   strings.TrimSpace(r.URL.Query().Get("kind")),
+		Status: strings.TrimSpace(r.URL.Query().Get("status")),
+		Name:   strings.TrimSpace(r.URL.Query().Get("name")),
+	})
 	if err != nil {
 		writeJSON(w, ErrorStatus(err), map[string]string{"error": err.Error()})
 		return
