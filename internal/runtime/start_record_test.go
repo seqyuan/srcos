@@ -3,6 +3,9 @@ package runtime
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -180,5 +183,38 @@ func TestReconcileTasksStillUsesTheVerdictForAnOldStartingRecord(t *testing.T) {
 	}
 	if strings.Contains(rec.Error, "launch outcome unknown") {
 		t.Fatalf("a record with a unit must be settled from its verdict, not guessed: %q", rec.Error)
+	}
+}
+
+// TestWalltimeKillIsReportedAsExceeded is the integration half of the walltime
+// contract: a task that outlives its walltime is killed by systemd
+// (RuntimeMaxSec) and the record says "exceeded walltime", not a bare exit
+// code. Requires a real user systemd; skipped elsewhere (the degraded mode
+// gets its own watchdog, P1-5).
+func TestWalltimeKillIsReportedAsExceeded(t *testing.T) {
+	if !(&Local{}).useSystemd() {
+		t.Skip("user systemd is required to enforce RuntimeMaxSec")
+	}
+	h := newHarness(t, "none", "#!/bin/sh\nsleep 30\n", "")
+	h.runner.opts.Backends["local"] = &Local{SystemdUser: boolPtr(true)}
+	tl := h.tool(t)
+	tl.Resources.Walltime = "0:00:01"
+	t.Cleanup(func() {
+		_ = exec.Command("systemctl", "--user", "reset-failed", UnitName(InstanceID(h.user, tl.ID, "jw"))).Run()
+	})
+	loaded := h.submit(t, "jw", `{"schemaVersion":1,"name":"walltime probe","command":["bash","work.sh"]}`)
+	// An explicit command runs from the submission dir, so the script lives there.
+	if err := os.WriteFile(filepath.Join(loaded.Dir, "work.sh"), []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := h.runner.RunTask(context.Background(), tl, loaded)
+	if err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if inst.State != StateFailed {
+		t.Fatalf("state = %s, want failed (the task outlived its walltime)", inst.State)
+	}
+	if !strings.Contains(inst.Error, "exceeded walltime") {
+		t.Fatalf("error = %q, want it to say exceeded walltime", inst.Error)
 	}
 }

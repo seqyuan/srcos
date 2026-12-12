@@ -26,7 +26,7 @@ SRCOS 不认识工具的实现，工具也不需要知道 SRCOS 的内部结构�
 | | `kind: service` | `kind: task` |
 |---|---|---|
 | 形态 | 长驻服务（shiny、Jupyter、agent…） | 一次性任务（跑完即止） |
-| 生命周期 | 无限（`lifecycle.max_lifetime` 封顶），崩溃自动重启 | `resources.walltime` 封顶，跑完即止，不重启 |
+| 生命周期 | 无限（`lifecycle.max_lifetime` 封顶），崩溃按 `lifecycle.restart` 重启 | `resources.walltime` 封顶（local systemd 用 `RuntimeMaxSec` 强制；SGE 用 `h_rt`），跑完即止，不重启 |
 | 对外端口 | 有（`ingress.port`，网关代理） | 无（只有退出码） |
 | 提交路径 / 资源限额 / 挂载隔离 | **完全相同** | **完全相同** |
 
@@ -137,7 +137,10 @@ requires_storages: [cluster-share]  # 可选，数据 storage 需求（见 §5�
 resources:
   cpu: 8                            # 必需，核数（整数）
   memory: "32Gi"                    # 必需，支持 Gi/Mi/G/M
-  walltime: "4:00:00"               # task 必需，H:MM:SS
+  walltime: "4:00:00"               # task 必需，H:MM:SS。local(systemd) 用 RuntimeMaxSec 强制、
+                                    # SGE 用 h_rt 强制；超时被杀的任务报 "exceeded walltime"。
+                                    # 降级 local（无 user systemd）暂不强制（见 §6 能力矩阵）。
+                                    # 对 service 只是 SGE 租约种子，本地上限是 lifecycle.max_lifetime。
   queue: "sci.q"                    # 可选，sge 队列名
   gpu: 0                            # 可选，GPU 数（默认 0）
 

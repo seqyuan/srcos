@@ -632,3 +632,61 @@ func TestVerdictCommandKeepsASpaceInsideTheArgument(t *testing.T) {
 		t.Fatalf("a space in the path must stay inside the argument: %q", got)
 	}
 }
+
+// TestTaskCommandEnforcesWalltime pins the local task ceiling: systemd must
+// receive RuntimeMaxSec for a task with walltime (the job may lower it), and
+// must NOT receive it for a service — a service's ceiling is
+// lifecycle.max_lifetime, enforced by the reaper, not by the unit.
+func TestTaskCommandEnforcesWalltime(t *testing.T) {
+	loc := &Local{SystemdUser: boolPtr(true)}
+	base := StartRequest{
+		View:     PathView{Paths: Paths{User: "alice", Workspace: "/host/ws/alice/demo", JobDir: "/host/ws/alice/demo/jobs/j1", JobID: "j1"}},
+		Cwd:      "/host/ws/alice/demo/jobs/j1",
+		UnitName: "srcos-alice-demo-j1",
+		LogPath:  "/host/logs/j1.log",
+		Limiter:  Limiter{SystemdProps: []string{"CPUQuota=100%"}},
+	}
+	taskTool := &tool.Tool{ID: "demo", Kind: tool.KindTask, Resources: &tool.Resources{CPU: 1, Memory: "256Mi", Walltime: "0:01:00"}}
+
+	req := base
+	req.Tool = taskTool
+	_, args, _, err := loc.taskCommand(context.Background(), req, []string{"bash", "work.sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(args, "\x00"), "-p\x00RuntimeMaxSec=60s") {
+		t.Fatalf("task argv must enforce walltime via RuntimeMaxSec: %v", args)
+	}
+
+	// A job override lowers the ceiling; the effective value is what enforces.
+	req.Job = &job.Job{Resources: &tool.Resources{Walltime: "0:00:30"}}
+	_, args, _, err = loc.taskCommand(context.Background(), req, []string{"bash", "work.sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(args, "\x00"), "-p\x00RuntimeMaxSec=30s") {
+		t.Fatalf("the job's lower walltime must win: %v", args)
+	}
+
+	// A service never gets RuntimeMaxSec.
+	req.Job = nil
+	req.Tool = &tool.Tool{ID: "demo", Kind: tool.KindService, Resources: &tool.Resources{CPU: 1, Memory: "256Mi", Walltime: "0:01:00"}}
+	_, args, _, err = loc.taskCommand(context.Background(), req, []string{"bash", "work.sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(args, "\x00"), "RuntimeMaxSec") {
+		t.Fatalf("a service must not get RuntimeMaxSec (its ceiling is lifecycle.max_lifetime): %v", args)
+	}
+
+	// No walltime declared: no property (Validate requires walltime for tasks,
+	// but the argv builder must not invent a ceiling of its own).
+	req.Tool = &tool.Tool{ID: "demo", Kind: tool.KindTask, Resources: &tool.Resources{CPU: 1, Memory: "256Mi"}}
+	_, args, _, err = loc.taskCommand(context.Background(), req, []string{"bash", "work.sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(args, "\x00"), "RuntimeMaxSec") {
+		t.Fatalf("no walltime declared, no RuntimeMaxSec: %v", args)
+	}
+}

@@ -202,6 +202,18 @@ func (l *Local) useSystemd() bool {
 // before Start returns.
 func (l *Local) CanProbeByName() bool { return l.useSystemd() }
 
+// systemdUnitResult reads systemd's own account of how a unit ended
+// (Result=timeout for a RuntimeMaxSec kill). ok=false means the property could
+// not be read at all; a garbage-collected unit reports "success", which is
+// equally authoritative: it says the unit did not time out.
+func systemdUnitResult(unit string) (string, bool) {
+	out, err := exec.Command("systemctl", "--user", "show", unit, "-p", "Result", "--value").Output()
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(out)), true
+}
+
 // Start launches the unit.
 func (l *Local) Start(ctx context.Context, req StartRequest) (Handle, error) {
 	inner, err := BuildInner(req.Tool, req.View, req.Spec, req.Cwd, req.Argv, req.Env)
@@ -324,6 +336,18 @@ func (l *Local) taskCommand(ctx context.Context, req StartRequest, inner []strin
 		args := []string{"--user", "--unit", req.UnitName, "--quiet", "--wait"}
 		for _, p := range req.Limiter.SystemdProps {
 			args = append(args, "-p", p)
+		}
+		// walltime is a real ceiling for a task: systemd kills the unit at
+		// RuntimeMaxSec and ExecStopPost still writes the verdict, so the kill
+		// is reported as "exceeded walltime" rather than a bare exit code.
+		// Services are excluded: their ceiling is lifecycle.max_lifetime (the
+		// reaper owns it); walltime on a service is only an SGE lease seed.
+		// RuntimeMaxSec exists since systemd 229, below the floor this code
+		// already supports (the WorkingDirectory property note above).
+		if req.Tool != nil && req.Tool.Kind == tool.KindTask {
+			if secs := walltimeSeconds(req.Tool, req.Job); secs > 0 {
+				args = append(args, "-p", fmt.Sprintf("RuntimeMaxSec=%ds", secs))
+			}
 		}
 		// The log belongs to the unit: systemd opens it and appends the tool's
 		// stdout+stderr, interleaved as the tool produced them.

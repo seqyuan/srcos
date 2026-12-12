@@ -508,6 +508,7 @@ func (r *Runner) RunTaskWithStarted(ctx context.Context, t *tool.Tool, loaded *j
 		inst.Error = "cancelled: " + ctx.Err().Error()
 	default:
 		applyExitStatus(inst, status)
+		annotateWalltimeTimeout(inst, finished)
 	}
 
 	// A doneWhen probe defers the real verdict: exit 0 then only means
@@ -2029,6 +2030,7 @@ func (r *Runner) ReconcileTasks(ctx context.Context, insts []*Instance) (adopted
 		}
 		if haveVerdict {
 			applyExitStatus(inst, verdict)
+			annotateWalltimeTimeout(inst, inst.EndedAt)
 		} else {
 			inst.State = StateStopped
 			if inst.Error == "" {
@@ -2130,6 +2132,37 @@ func applyExitStatus(inst *Instance, status ExitStatus) {
 	inst.Error = fmt.Sprintf("tool exited with code %d", status.Code)
 	if status.Code < 0 && status.Err != nil {
 		inst.Error = status.Err.Error()
+	}
+}
+
+// annotateWalltimeTimeout turns a walltime kill into a readable verdict.
+//
+// systemd's own account is the authority: a unit killed by RuntimeMaxSec has
+// Result=timeout, and a unit that failed for any other reason does not — so a
+// task that happens to fail near its walltime boundary is not mislabeled. The
+// elapsed-time heuristic is only a fallback for hosts where the property
+// cannot be read. Degraded local (no unit name) enforces nothing here; its
+// watchdog labels its own kills.
+func annotateWalltimeTimeout(inst *Instance, finished time.Time) {
+	if inst.State != StateFailed || inst.Kind != string(tool.KindTask) || inst.Backend != string(tool.BackendLocal) {
+		return
+	}
+	secs, err := tool.ParseWalltimeOrZero(inst.RequestedWalltime)
+	if err != nil || secs <= 0 {
+		return
+	}
+	exceeded := "exceeded walltime " + inst.RequestedWalltime
+	if inst.UnitName == "" {
+		return
+	}
+	if result, ok := systemdUnitResult(inst.UnitName); ok {
+		if result == "timeout" {
+			inst.Error = exceeded
+		}
+		return
+	}
+	if !inst.StartedAt.IsZero() && finished.Sub(inst.StartedAt) >= time.Duration(secs)*time.Second {
+		inst.Error = exceeded
 	}
 }
 
