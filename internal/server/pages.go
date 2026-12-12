@@ -671,11 +671,18 @@ func (s *Server) handleTaskPage(w http.ResponseWriter, r *http.Request) {
 	}
 	// A missing log is a normal state (a task that has not started); the page
 	// says so instead of failing.
-	tail, err := reader.Logs(username, view.ID, 200)
-	if err != nil {
-		tail = ""
+	tail := ""
+	logFilter := inspect.LogFilter{
+		Query:      strings.TrimSpace(r.URL.Query().Get("q")),
+		ErrorsOnly: r.URL.Query().Get("errors") == "1",
 	}
-	sendHTML(w, 200, web.TaskPage(s.siteTitle, *view, artifacts, tail))
+	var search *inspect.LogSearchResult
+	if search, err = reader.LogsFiltered(username, view.ID, 200, logFilter); err == nil {
+		tail = search.Text
+	} else {
+		search = nil
+	}
+	sendHTML(w, 200, web.TaskPage(s.siteTitle, *view, artifacts, tail, logFilter, search))
 }
 
 // handleFlowsPage lists the caller's own flow runs (ADR-031).

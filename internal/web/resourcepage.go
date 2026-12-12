@@ -14,6 +14,11 @@ import (
 // base.css because the viewer is one page, and keeping its rules beside the
 // markup that uses them keeps the two in step.
 const resourceCSS = `<style>
+.rv-upload { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 14px 0 0; padding: 12px 14px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--r-card); font-size: 13px; }
+.rv-upload button { padding: 6px 16px; border-radius: var(--r-pill); border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 13px; cursor: pointer; }
+.rv-upload button:hover { background: var(--hover); }
+.rv-check { font-size: 12.5px; color: var(--text-muted); display: inline-flex; align-items: center; gap: 5px; }
+.rv-hint { font-size: 12px; }
 .rv-head { margin-bottom: 14px; }
 .rv-head h1 { margin: 0 0 4px; font-size: 20px; }
 .rv-meta { font-size: 13px; word-break: break-all; }
@@ -146,6 +151,12 @@ func ResourcePage(d ResourcePageData) string {
 	switch {
 	case v.IsDir:
 		b.WriteString(renderDirBody(d))
+		// Upload is offered only where the scope is writable: an rw home or
+		// workspace, or a storage declared rw. The server re-checks; the form is
+		// here so the capability is discoverable at all.
+		if v.Mode == "rw" {
+			b.WriteString(uploadForm(d.Src))
+		}
 	case v.Binary:
 		b.WriteString(`<p class="muted">这是二进制文件，无法以文本预览。可以<a href="` +
 			esc("/api/resources/raw?src="+url.QueryEscape(d.Src)) + `">下载原始文件</a>。</p>`)
@@ -275,6 +286,23 @@ func renderTextBody(v *inspect.ResourceView) string {
 		fmt.Fprintf(&b, `<p class="muted rv-note">还有 %d 行未显示（上限 %d 行）。</p>`, dropped, maxTextLines)
 	}
 	return b.String()
+}
+
+// uploadForm posts one file into this directory (upload security review,
+// docs/plans/2026-12-12-upload-security-review.md).
+//
+// A plain form: no JavaScript, and the browser's own file picker. The
+// destination is the address the page is already showing, so "upload here" can
+// never mean a different place than the one on screen.
+func uploadForm(src string) string {
+	return fmt.Sprintf(`<form class="rv-upload" method="POST" action="/api/resources/upload" enctype="multipart/form-data">
+  <input type="hidden" name="src" value="%s">
+  <input type="hidden" name="back" value="%s">
+  <label class="rv-file">上传文件到此目录 <input type="file" name="file" required></label>
+  <label class="rv-check"><input type="checkbox" name="overwrite" value="1"> 覆盖同名文件</label>
+  <button type="submit">上传</button>
+  <span class="muted rv-hint">文件以 0644 落盘；平台不会执行它。同名默认不覆盖。</span>
+</form>`, esc(src), esc(src))
 }
 
 func renderDirBody(d ResourcePageData) string {

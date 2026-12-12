@@ -50,6 +50,9 @@ var (
 	// ErrBadRequest: the request itself is wrong (missing argument, malformed
 	// path, a file that is not text).
 	ErrBadRequest = errors.New("invalid request")
+	// ErrConflict: the request is well-formed but the destination already holds
+	// something the caller did not agree to replace.
+	ErrConflict = errors.New("already exists")
 	// ErrUnavailable: this deployment has no such subsystem configured (no tool
 	// directory, no storage provider, no instance store).
 	ErrUnavailable = errors.New("not configured on this host")

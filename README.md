@@ -514,7 +514,7 @@ curl -H 'Authorization: Bearer srcos_...' http://gw:30152/api/tools
 | `/api/flows/*` | `POST /api/flows/<id>/run` 用 CSV 样本表展开并启动一个流程 |
 | `/api/tokens`、`/api/tokens/*` | **agent token 自助管理**（列表 / 新建 / 撤销；只认浏览器 session，agent token 不能自己造 token） |
 | `/api/requests`、`/api/requests/*` | **工具访问申请**（B3；只认浏览器 session）：`GET` 自己的申请、`POST` 提交一个 |
-| `/api/resources`、`/api/resources/raw`、`/api/resources/html` | **`srcos://` 资源协议**（元数据 / 字节 / sandbox 化的用户 HTML） |
+| `/api/resources`、`/api/resources/raw`、`/api/resources/html`、`/api/resources/upload` | **`srcos://` 资源协议**（元数据 / 字节 / sandbox 化的用户 HTML / **上传**：只写自己的 home 与已授权工具的 workspace，或声明为 rw 的 storage；不跟随 symlink、不执行、0644、默认不覆盖） |
 | `/view` | **内置资源查看器**（文本、Markdown、表格、图片、PDF、HTML、目录） |
 | `/mcp` | **MCP 端点**（Streamable HTTP，只读面，给 agent / MCP 客户端；用 agent token 认证） |
 | `/admin` | **管理控制台**（仅管理员：实例总览 / 强制停止 / 授权管理） |

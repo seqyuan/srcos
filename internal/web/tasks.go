@@ -164,7 +164,13 @@ func relTime(rfc3339 string) string {
 }
 
 // TaskPage renders one instance: what it is, what it produced, and its log.
-func TaskPage(siteTitle string, view inspect.InstanceView, artifacts []inspect.Artifact, logTail string) string {
+//
+// filter/search carry the log search state (UI review P2): the page re-renders
+// server-side with a filtered tail, so the feature works with JavaScript
+// disabled; the live stream is still follow-all (a filtered live stream would
+// have to re-state the filter rules in the client, which is how two answers to
+// one question start disagreeing).
+func TaskPage(siteTitle string, view inspect.InstanceView, artifacts []inspect.Artifact, logTail string, filter inspect.LogFilter, search *inspect.LogSearchResult) string {
 	var b strings.Builder
 	b.WriteString(tasksCSS)
 	b.WriteString(`<main class="wrap tk">`)
@@ -311,25 +317,40 @@ func TaskPage(siteTitle string, view inspect.InstanceView, artifacts []inspect.A
 
 	// The log panel. The tail is rendered here so the page is useful without
 	// JavaScript; the script replaces it with the live stream when it can.
-	b.WriteString(`<h2>日志</h2><div class="tk-card tk-log">`)
+	b.WriteString(`<h2>日志</h2>`)
+	b.WriteString(logSearchForm(view.ID, filter, search))
+	b.WriteString(`<div class="tk-card tk-log">`)
+	rawHref := "/api/jobs/" + url.PathEscape(view.ID) + "/logs" + logQuerySuffix(filter)
 	fmt.Fprintf(&b, `<div class="tk-log-head">
   <span class="tk-live" id="live-ind">● 实时</span>
-  <a href="/api/jobs/%s/logs" target="_blank" rel="noopener noreferrer">完整尾部</a>
+  <a href="%s" id="full-tail" data-raw="%s" target="_blank" rel="noopener noreferrer">完整尾部</a>
   <a href="/api/jobs/%s/logs?download=1">下载日志</a>
   <label class="tk-auto"><input type="checkbox" id="autoscroll" checked> 自动滚动</label>
-</div>`, esc(url.PathEscape(view.ID)), esc(url.PathEscape(view.ID)))
+</div>`, esc(rawHref), esc(rawHref), esc(url.PathEscape(view.ID)))
 	if strings.TrimSpace(logTail) == "" {
-		b.WriteString(`<pre class="tk-log-pre" id="log">（暂无输出）</pre>`)
+		empty := "（暂无输出）"
+		if !filter.IsZero() {
+			empty = "（没有匹配的行）"
+		}
+		b.WriteString(`<pre class="tk-log-pre" id="log">` + empty + `</pre>`)
 	} else {
 		b.WriteString(`<pre class="tk-log-pre" id="log">` + esc(logTail) + `</pre>`)
 	}
 	b.WriteString(`</div>`)
-	b.WriteString(`<noscript><p class="muted tk-empty">上面的日志是打开本页时的最后 200 行；实时跟随需要 JavaScript。</p></noscript>`)
+	note := "上面的日志是打开本页时的最后 200 行；实时跟随需要 JavaScript。"
+	if !filter.IsZero() {
+		note = "上面的日志是最后 200 行中匹配的行；实时跟随总是显示全部新输出（不重复应用筛选）。"
+	}
+	b.WriteString(`<noscript><p class="muted tk-empty">` + note + `</p></noscript>`)
 	b.WriteString(`</main>`)
 
+	// A filtered view does not follow: appending unfiltered lines would make
+	// the panel contradict its own heading, and re-implementing the filter in
+	// the client would give the platform two rules for one question.
 	boot := marshalScriptJSON(map[string]any{
-		"id":     view.ID,
-		"states": taskStates,
+		"id":       view.ID,
+		"states":   taskStates,
+		"filtered": !filter.IsZero(),
 	})
 	script := `<script>window.__SRCOS_TASK__ = ` + boot + `;</script><script>` + taskLogScript + `</script>`
 	return PageShell(siteTitle, name, b.String()+script)
@@ -426,6 +447,11 @@ const taskLogScript = `
   };
 
   if (!pre) return;
+  // A filtered page is a snapshot by design (see TaskPage).
+  if (boot.filtered) {
+    if (ind) ind.textContent = '● 筛选结果';
+    return;
+  }
   // Without EventSource (or without an id) the server-rendered tail stands.
   if (!boot.id || !window.EventSource) {
     if (ind) ind.textContent = '● 静态';
@@ -499,6 +525,13 @@ const tasksCSS = `<style>
 .tk-rerun { padding: 5px 16px; border-radius: var(--r-pill); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); background: transparent; color: var(--accent); font-size: 12.5px; cursor: pointer; }
 .tk-rerun:hover { background: var(--accent-bg); }
 .tk-note { font-size: 12px; margin-top: 8px; }
+.tk-logsearch { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 10px; }
+.tk-logsearch input[type=text] { flex: 1; min-width: 220px; max-width: 420px; padding: 8px 12px; border-radius: var(--r-pill); border: 1px solid var(--border); background: var(--bg-panel); color: var(--text); font-size: 13.5px; }
+.tk-logsearch button { padding: 8px 16px; border-radius: var(--r-pill); border: 1px solid var(--border); background: var(--bg-panel); color: var(--text); font-size: 13px; cursor: pointer; }
+.tk-logsearch button:hover { background: var(--hover); }
+.tk-logsearch a { font-size: 13px; color: var(--accent); text-decoration: none; }
+.tk-check { font-size: 12.5px; color: var(--text-muted); display: inline-flex; align-items: center; gap: 5px; }
+.tk-logcount { font-size: 12.5px; margin: 0 0 10px; }
 .tk-meta dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; padding: 14px 18px; font-size: 13px; }
 .tk-meta dt { color: var(--text-muted); }
 .tk-meta dd { margin: 0; font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
@@ -510,3 +543,53 @@ const tasksCSS = `<style>
 .tk-live { color: var(--accent); }
 .tk-log-pre { margin: 0; padding: 12px 16px; max-height: 62vh; overflow: auto; background: transparent; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-all; }
 </style>`
+
+// logQuerySuffix rebuilds the query string a filtered tail was produced with, so
+// "完整尾部" opens the same view the page shows.
+func logQuerySuffix(f inspect.LogFilter) string {
+	q := url.Values{}
+	if s := strings.TrimSpace(f.Query); s != "" {
+		q.Set("q", s)
+	}
+	if f.ErrorsOnly {
+		q.Set("errors", "1")
+	}
+	if len(q) == 0 {
+		return ""
+	}
+	return "?" + q.Encode()
+}
+
+// logSearchForm is the server-rendered log filter: a GET form, so the result is
+// a shareable URL and works without JavaScript.
+func logSearchForm(id string, f inspect.LogFilter, res *inspect.LogSearchResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `<form class="tk-logsearch" method="GET" action="/tasks/%s#log">`, esc(url.PathEscape(id)))
+	fmt.Fprintf(&b, `<input type="text" name="q" value="%s" placeholder="搜索日志（子串，不区分大小写）">`, esc(f.Query))
+	fmt.Fprintf(&b, `<label class="tk-check"><input type="checkbox" name="errors" value="1"%s> 只看出错行</label>`,
+		ternaryBool(f.ErrorsOnly, ` checked`, ""))
+	b.WriteString(`<button type="submit">筛选</button>`)
+	if !f.IsZero() {
+		fmt.Fprintf(&b, `<a href="/tasks/%s#log">清除</a>`, esc(url.PathEscape(id)))
+	}
+	b.WriteString(`</form>`)
+	if !f.IsZero() && res != nil {
+		scope := "最后 200 行"
+		if res.Truncated {
+			scope = "已截断的尾部"
+		}
+		fmt.Fprintf(&b, `<p class="muted tk-logcount">匹配 <strong>%d</strong> / %d 行（%s）。`, res.Matches, res.Total, scope)
+		if f.ErrorsOnly {
+			b.WriteString(`「出错行」= 含 error / failed / failure / traceback / exception / fatal / panic / cannot / denied 的行。`)
+		}
+		b.WriteString(`</p>`)
+	}
+	return b.String()
+}
+
+func ternaryBool(cond bool, a, b string) string {
+	if cond {
+		return a
+	}
+	return b
+}

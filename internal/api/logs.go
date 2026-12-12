@@ -36,7 +36,14 @@ func (h *Handler) handleLogs(w http.ResponseWriter, r *http.Request, username, i
 	}
 
 	if r.URL.Query().Get("follow") != "1" {
-		text, err := reader.Logs(username, id, tail)
+		// Search/filter (UI review P2): `q=` keeps matching lines, `errors=1`
+		// keeps lines that look like failures. Same bounded read as the plain
+		// tail — a filter cannot make this endpoint expensive.
+		filter := inspect.LogFilter{
+			Query:      strings.TrimSpace(r.URL.Query().Get("q")),
+			ErrorsOnly: r.URL.Query().Get("errors") == "1",
+		}
+		res, err := reader.LogsFiltered(username, id, tail, filter)
 		if err != nil {
 			writeJSON(w, ErrorStatus(err), map[string]string{"error": err.Error()})
 			return
@@ -44,13 +51,19 @@ func (h *Handler) handleLogs(w http.ResponseWriter, r *http.Request, username, i
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
+		// The counts travel as headers so the body stays pure text (a `| grep`
+		// in a script keeps working).
+		if !filter.IsZero() {
+			w.Header().Set("X-SRCOS-Log-Matches", strconv.Itoa(res.Matches))
+			w.Header().Set("X-SRCOS-Log-Lines", strconv.Itoa(res.Total))
+		}
 		// ?download=1: the log as an attachment (UI review P1-4). Logs live
 		// outside every resource scope, so this read endpoint is their only
 		// download door — the same permission check as the tail itself.
 		if r.URL.Query().Get("download") == "1" {
 			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": id + ".log"}))
 		}
-		_, _ = io.WriteString(w, text)
+		_, _ = io.WriteString(w, res.Text)
 		return
 	}
 

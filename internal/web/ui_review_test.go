@@ -19,7 +19,7 @@ func TestTaskPageShowsSubmissionFacts(t *testing.T) {
 		State: "succeeded", Params: map[string]string{"word": "hello"},
 		ToolVersion: "0.1.0", ToolDigest: "abcdef1234567890",
 	}
-	page := TaskPage("SRCOS", view, nil, "")
+	page := TaskPage("SRCOS", view, nil, "", inspect.LogFilter{}, nil)
 	for _, want := range []string{"提交参数", "hello", "工具版本", "0.1.0", "内容摘要", "abcdef123456", "同参数重跑"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page missing %q", want)
@@ -40,7 +40,7 @@ func TestTaskPageShowsSubmissionFacts(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			v := view
 			c.mutate(&v)
-			p := TaskPage("SRCOS", v, nil, "")
+			p := TaskPage("SRCOS", v, nil, "", inspect.LogFilter{}, nil)
 			if strings.Contains(p, "同参数重跑") {
 				t.Errorf("%s: rerun button must not appear", c.name)
 			}
@@ -50,7 +50,7 @@ func TestTaskPageShowsSubmissionFacts(t *testing.T) {
 	// An old record says so instead of showing an empty table.
 	v := view
 	v.Params = nil
-	if p := TaskPage("SRCOS", v, nil, ""); !strings.Contains(p, "未记录") {
+	if p := TaskPage("SRCOS", v, nil, "", inspect.LogFilter{}, nil); !strings.Contains(p, "未记录") {
 		t.Error("a record without params must say 未记录")
 	}
 }
@@ -67,7 +67,7 @@ func TestInstanceViewRedactsParams(t *testing.T) {
 	if v.Params["api_token"] != "***" || v.Params["word"] != "x" {
 		t.Fatalf("view params = %v", v.Params)
 	}
-	page := TaskPage("SRCOS", v, nil, "")
+	page := TaskPage("SRCOS", v, nil, "", inspect.LogFilter{}, nil)
 	if strings.Contains(page, "supersecret") {
 		t.Fatal("a redacted secret reached the page")
 	}

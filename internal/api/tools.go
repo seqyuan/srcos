@@ -58,6 +58,10 @@ func ErrorStatus(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, inspect.ErrUnavailable):
 		return http.StatusServiceUnavailable
+	case errors.Is(err, inspect.ErrConflict):
+		// An upload refused because the destination already holds something the
+		// caller did not agree to replace.
+		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
 	}

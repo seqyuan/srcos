@@ -582,7 +582,7 @@ func (s *Server) Handler() http.Handler {
 	for _, p := range []string{"/api/tools", "/api/tools/", "/api/paths", "/api/jobs", "/api/jobs/", "/api/flows/",
 		"/api/requests", "/api/requests/",
 		"/api/tokens", "/api/tokens/",
-		"/api/resources", "/api/resources/raw", "/api/resources/html",
+		"/api/resources", "/api/resources/raw", "/api/resources/html", "/api/resources/upload",
 		"/api/admin", "/api/admin/"} {
 		mux.HandleFunc(p, func(w http.ResponseWriter, r *http.Request) {
 			if s.apiHandler.ServeHTTP(w, r) {

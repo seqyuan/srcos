@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased — UI 评审 P2：日志搜索与资源上传
+
+- **日志搜索 / 出错行过滤**：`GET /api/jobs/<id>/logs?q=&errors=1` 在**同一个有界尾读**上过滤
+  （不扫全文件）；匹配数与行数走响应头（`X-SRCOS-Log-Matches` / `X-SRCOS-Log-Lines`），
+  正文保持纯文本（`| grep` 仍可用）。任务详情页加 GET 表单（无 JS 可用、URL 可分享）、
+  匹配计数，并说明「出错行」的判定词表（error / failed / failure / traceback / exception /
+  fatal / panic / cannot / denied）。筛选视图**不跟随实时流**：追加未过滤的行会让面板自相矛盾，
+  而在客户端重实现一遍规则会让平台对同一个问题有两种答案。
+- **资源上传（新写面，先评审后实现）**：`POST /api/resources/upload`（multipart）。
+  写路径复用**读**作用域的同一张表与同一个 Jail：只能写自己的 home、已授权工具的 workspace、
+  或声明为 `rw` 的 storage（`ro` 一律 403）。不跟随 symlink（`Lstat` + `O_NOFOLLOW`）、
+  覆盖需显式（默认 409）、`0644` 且永不 `+x`、单文件上限 512 MiB + 并发 2、失败不留半截文件；
+  需 `submit` scope，入审计（`upload`）。`/view` 的目录页在可写作用域显示上传表单，
+  浏览器提交后 303 回到目录（API 调用仍拿 JSON）。**明确不做**：zip/tar 解压（文件内路径是第二套
+  语法）、目录上传、分片续传。评审见 `docs/plans/2026-12-12-upload-security-review.md`。
+- 验证：新增 inspect/api 单测（穿越、symlink 目标、只读、冲突/覆盖、超额、名字清洗 &&
+  token scope、跨域、坏文件名）+ e2e 上传步骤；bwrap 与降级均通过。
+
 ## v0.4.1 — 2026-12-12
 
 发布修复：v0.4.0 的发布门禁在 e2e 断言处失败（未产生任何发布产物），根因在测试脚本而非产品。

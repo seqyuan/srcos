@@ -63,7 +63,7 @@ func TestTaskPageOffersStopForALiveInstance(t *testing.T) {
 		ID: "alice-web-svc", Tool: "web", Kind: "service",
 		State: "running", RoutePath: "/proxy/alice/web",
 	}
-	html := TaskPage("srcos", running, nil, "")
+	html := TaskPage("srcos", running, nil, "", inspect.LogFilter{}, nil)
 	if !strings.Contains(html, "tkStop(&#34;alice-web-svc&#34;)") {
 		t.Error("a running instance must offer a stop button")
 	}
@@ -74,7 +74,7 @@ func TestTaskPageOffersStopForALiveInstance(t *testing.T) {
 	done := running
 	done.State = "succeeded"
 	done.RoutePath = ""
-	html = TaskPage("srcos", done, nil, "")
+	html = TaskPage("srcos", done, nil, "", inspect.LogFilter{}, nil)
 	if strings.Contains(html, "tkStop(") {
 		t.Error("a finished instance has nothing to stop")
 	}

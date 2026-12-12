@@ -1040,6 +1040,50 @@ code="$(printf '%s' "$RESP" | tail -1)"
 contains "$(printf '%s' "$RESP" | head -1)" 'script' || fail "script refusal must say why"
 pass "脚本作业拒绝重跑（work.sh 工具可写）"
 
+# Log search / error jump (UI review P2): the filter runs server-side over the
+# same bounded tail, and the counts travel as headers so the body stays `| grep`-able.
+LOG_TAIL="$(curl -fsS -b "$CJ" "$BASE/api/jobs/$INSTANCE/logs")"
+contains "$LOG_TAIL" 'tick 1' || fail "the plain log tail lost its lines"
+LOG_MATCH="$(curl -fsS -D "$TMP/log-h" -b "$CJ" "$BASE/api/jobs/$INSTANCE/logs?q=TICK")"
+contains "$LOG_MATCH" 'tick' || fail "the case-insensitive query found nothing"
+grep -qi '^X-SRCOS-Log-Matches: [1-9]' "$TMP/log-h" || fail "filtered tail has no match count header"
+contains "$LOG_MATCH" 'start' && fail "the filter kept a non-matching line"
+LOG_ERR="$(curl -fsS -D "$TMP/err-h" -b "$CJ" "$BASE/api/jobs/$INSTANCE/logs?errors=1")"
+grep -qi '^X-SRCOS-Log-Lines: [1-9]' "$TMP/err-h" || fail "errors-only tail has no line count"
+http_contains '只看出错行' -b "$CJ" "$BASE/tasks/$INSTANCE" || fail "the task page has no log search form"
+http_contains '匹配' -b "$CJ" "$BASE/tasks/$INSTANCE?q=tick" || fail "a filtered page shows no match count"
+pass "日志可搜索/过滤，不受 pipefail 影响"
+
+# Upload (UI review P2): the write half of the resource protocol. The security
+# design is docs/plans/2026-12-12-upload-security-review.md.
+UP_FILE="$TMP/upload-me.txt"
+printf 'uploaded one\n' > "$UP_FILE"
+RESP="$(curl -s -w '\n%{http_code}' -b "$CJ" -X POST "$BASE/api/resources/upload" \
+  -H "Origin: $BASE" \
+  -F 'src=srcos://file/home' -F "file=@$UP_FILE")"
+code="$(printf '%s' "$RESP" | tail -1)"
+[ "$code" = "201" ] || fail "upload = $code: $(printf '%s' "$RESP" | head -1)"
+contains "$(printf '%s' "$RESP" | head -1)" '"bytes":13' || fail "upload did not report the byte count"
+http_contains 'uploaded one' -b "$CJ" "$BASE/api/resources/raw?src=srcos%3A%2F%2Ffile%2Fhome%2Fupload-me.txt" \
+  || fail "the uploaded file is not readable through the viewer"
+# 0644, never executable.
+UP_MODE="$(stat -c '%a' "$DATA/homes/$USER_NAME/upload-me.txt" 2>/dev/null || stat -f '%Lp' "$DATA/homes/$USER_NAME/upload-me.txt")"
+[ "$UP_MODE" = "644" ] || fail "uploaded file mode = $UP_MODE, want 644"
+# Collision is a 409 unless overwrite is explicit.
+code="$(curl -s -o /dev/null -w '%{http_code}' -b "$CJ" -X POST "$BASE/api/resources/upload" \
+  -H "Origin: $BASE" -F 'src=srcos://file/home' -F "file=@$UP_FILE")"
+[ "$code" = "409" ] || fail "second upload = $code, want 409"
+code="$(curl -s -o /dev/null -w '%{http_code}' -b "$CJ" -X POST "$BASE/api/resources/upload" \
+  -H "Origin: $BASE" -F 'src=srcos://file/home' -F 'overwrite=1' -F "file=@$UP_FILE")"
+[ "$code" = "201" ] || fail "overwrite upload = $code, want 201"
+# A read-only storage refuses the write (the mount mode is the authority).
+code="$(curl -s -o /dev/null -w '%{http_code}' -b "$CJ" -X POST "$BASE/api/resources/upload" \
+  -H "Origin: $BASE" -F 'src=srcos://file/data/ref' -F "file=@$UP_FILE")"
+[ "$code" = "403" ] || fail "upload into a ro storage = $code, want 403"
+# And it is audited.
+grep -rq '"action":"upload"' "$AUDDIR" 2>/dev/null || fail "upload not audited"
+pass "上传：201/409/覆盖/只读拒绝/0644/审计"
+
 # ── 27. 首页聚合（P0-2）───────────────────────────────────
 step 27 "首页聚合：最近任务 + 工具入口"
 # The home page reads the scan-tick snapshot (10s tick, 30s TTL), so a just-
@@ -1151,4 +1195,4 @@ shopt -u nocasematch
 pass "已取消的运行拒绝 resume（与 CLI 同一条规则）"
 
 echo
-printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor → svc reconcile 退出码 → job list 过滤 → 提交事实/重跑 → 首页聚合 → 表单配额 → 流程运行页\n'
+printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor → svc reconcile 退出码 → job list 过滤 → 提交事实/重跑 → 日志搜索 → 上传 → 首页聚合 → 表单配额 → 流程运行页\n'

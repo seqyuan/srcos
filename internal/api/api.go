@@ -172,7 +172,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) bool {
 		strings.HasPrefix(path, "/api/tokens/") ||
 		path == "/api/resources" ||
 		path == "/api/resources/raw" ||
-		path == "/api/resources/html"
+		path == "/api/resources/html" ||
+		path == "/api/resources/upload"
 
 	if !isAPI {
 		return false
@@ -347,6 +348,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) bool {
 		h.handleResource(w, r, username)
 	case path == "/api/resources/raw" && (r.Method == "GET" || r.Method == "HEAD"):
 		h.handleResourceRaw(w, r, username)
+	// Upload is a write: submit scope (the gate above), the tool allowlist for
+	// scope=workspace (execute/inspect), and the same Origin rule as every other
+	// state-changing route. Bounded before multipart touches it.
+	case path == "/api/resources/upload" && r.Method == http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, h.maxUploadBytes())
+		h.handleResourceUpload(w, r, ident)
 	case path == "/api/resources/html" && (r.Method == "GET" || r.Method == "HEAD"):
 		h.handleResourceHTML(w, r, username)
 	default:
