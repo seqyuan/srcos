@@ -71,6 +71,14 @@ func TasksPage(siteTitle string, views []inspect.InstanceView, tools []string, t
 	}
 	fmt.Fprintf(&b, `<p class="muted">共 %d 个实例，其中 %d 个未结束。点任务名看详情与实时日志。</p>`, len(views), live)
 
+	// The tab title carries the unfinished count (notification plan §2.1): with
+	// the 30s meta refresh below, a user who tabs back sees progress without any
+	// new polling. Zero stays plain — "0 未结束" is noise.
+	title := "任务"
+	if live > 0 {
+		title = fmt.Sprintf("任务（%d 进行中）", live)
+	}
+
 	// Filters as a plain GET form: no JavaScript, and the URL is shareable.
 	b.WriteString(`<form class="tk-filter" method="GET" action="/tasks">`)
 	fmt.Fprintf(&b, `<label>工具 <select name="tool">%s</select></label>`,
@@ -85,7 +93,7 @@ func TasksPage(siteTitle string, views []inspect.InstanceView, tools []string, t
 
 	if len(views) == 0 {
 		b.WriteString(`<p class="muted tk-empty">没有匹配的实例。用 <a href="/tools">工具</a> 页提交一个，或调整筛选。</p></main>`)
-		return PageShell(siteTitle, "任务", b.String())
+		return PageShell(siteTitle, title, b.String())
 	}
 
 	b.WriteString(`<div class="tk-card"><table class="tk-table"><thead><tr>
@@ -106,9 +114,11 @@ func TasksPage(siteTitle string, views []inspect.InstanceView, tools []string, t
 		if duration == "" {
 			duration = "—"
 		}
+		// The count links to the detail page's artifacts section (notification
+		// plan §2.3): "it finished" should lead to "here is what it produced".
 		outputs := "—"
 		if len(v.Outputs) > 0 {
-			outputs = fmt.Sprintf("%d", len(v.Outputs))
+			outputs = fmt.Sprintf(`<a href="%s#artifacts">%d</a>`, esc(detail), len(v.Outputs))
 		}
 		fmt.Fprintf(&b, `<tr>
   <td><span class="tk-tag %s">%s</span></td>
@@ -123,7 +133,7 @@ func TasksPage(siteTitle string, views []inspect.InstanceView, tools []string, t
 			esc(m.Class), esc(m.Label),
 			esc(v.Tool), esc(v.Tool),
 			esc(detail), esc(name),
-			esc(duration), esc(exit), esc(humanTime(v.StartedAt)), esc(relTime(v.StartedAt)), esc(outputs),
+			esc(duration), esc(exit), esc(humanTime(v.StartedAt)), esc(relTime(v.StartedAt)), outputs,
 			esc(detail))
 	}
 	b.WriteString(`</tbody></table></div></main>`)
@@ -131,9 +141,9 @@ func TasksPage(siteTitle string, views []inspect.InstanceView, tools []string, t
 	// never faster than 30s (UI review P1-4): a finished list is a document,
 	// not a dashboard, and a reload storm is self-inflicted load.
 	if live > 0 {
-		return PageShell(siteTitle, "任务", `<meta http-equiv="refresh" content="30">`+b.String())
+		return PageShell(siteTitle, title, `<meta http-equiv="refresh" content="30">`+b.String())
 	}
-	return PageShell(siteTitle, "任务", b.String())
+	return PageShell(siteTitle, title, b.String())
 }
 
 // relTime renders a start instant as a coarse relative phrase for the list
@@ -282,7 +292,7 @@ func TaskPage(siteTitle string, view inspect.InstanceView, artifacts []inspect.A
 	// open gets a link; the rest still gets its path, because an agent or a
 	// human may need to copy it.
 	if len(artifacts) > 0 {
-		b.WriteString(`<h2>产物</h2><div class="tk-card"><table class="tk-table"><thead><tr>
+		b.WriteString(`<h2 id="artifacts">产物</h2><div class="tk-card"><table class="tk-table"><thead><tr>
   <th>路径</th><th>状态</th><th>大小</th><th></th></tr></thead><tbody>`)
 		for _, a := range artifacts {
 			status := `<span class="tk-tag ok">存在</span>`
@@ -312,7 +322,7 @@ func TaskPage(siteTitle string, view inspect.InstanceView, artifacts []inspect.A
 		}
 		b.WriteString(`</tbody></table></div>`)
 	} else {
-		b.WriteString(`<h2>产物</h2><p class="muted">这个提交没有声明产物。</p>`)
+		b.WriteString(`<h2 id="artifacts">产物</h2><p class="muted">这个提交没有声明产物。</p>`)
 	}
 
 	// The log panel. The tail is rendered here so the page is useful without
@@ -351,6 +361,8 @@ func TaskPage(siteTitle string, view inspect.InstanceView, artifacts []inspect.A
 		"id":       view.ID,
 		"states":   taskStates,
 		"filtered": !filter.IsZero(),
+		"name":     name,
+		"site":     siteTitle,
 	})
 	script := `<script>window.__SRCOS_TASK__ = ` + boot + `;</script><script>` + taskLogScript + `</script>`
 	return PageShell(siteTitle, name, b.String()+script)
@@ -469,15 +481,26 @@ const taskLogScript = `
     pre.appendChild(document.createTextNode(ev.data + '\n'));
     if (!auto || auto.checked) pre.scrollTop = pre.scrollHeight;
   });
+  // A terminal state also marks the tab title (notification plan §2.2): the
+  // user watching this page knows "it finished" without reading the badge.
+  // Without JS the server-rendered title stands.
+  var lastState = '';
+  function markDone(st) {
+    var mark = { succeeded: '✓', failed: '✗', stopped: '■' }[st];
+    if (mark) document.title = mark + ' ' + (boot.name || '') + ' — ' + (boot.site || 'SRCOS');
+  }
   es.addEventListener('state', function (ev) {
+    lastState = ev.data;
     var meta = (boot.states || {})[ev.data] || { label: ev.data, cls: '' };
     if (tag) { tag.textContent = meta.label; tag.className = 'tk-tag ' + (meta.cls || ''); }
+    markDone(ev.data);
   });
   es.addEventListener('note', function (ev) {
     if (ind) ind.textContent = '● ' + ev.data;
   });
   es.addEventListener('end', function () {
     if (ind) ind.textContent = '● 日志结束';
+    markDone(lastState);
     es.close();
   });
   es.addEventListener('error', function () {

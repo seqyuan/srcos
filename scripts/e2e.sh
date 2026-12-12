@@ -1201,5 +1201,50 @@ contains "$RERUN_ERR" 'cancel' || fail "the refusal must name the cancel flag"
 shopt -u nocasematch
 pass "已取消的运行拒绝 resume（与 CLI 同一条规则）"
 
+# ── 30. 任务状态可见性（notification plan §2）────────────────────
+step 30 "任务状态可见性：标题计数 + 产物入口"
+# A sleep task gives a deterministic "unfinished" window: while it runs, the
+# /tasks tab title must carry the count (the 30s refresh makes it observable).
+SLEEP_SH="$TMP/sleep-work.sh"
+cat > "$SLEEP_SH" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+: "${SRCOS_WORKSPACE:?}"
+mkdir -p "${SRCOS_WORKSPACE}/out"
+sleep 2
+echo "sleep-done" > "${SRCOS_WORKSPACE}/out/result.txt"
+SH
+chmod +x "$SLEEP_SH"
+SUBMIT_OUT="$("$BIN" job submit -d "$CFG" --tools-dir "$TOOLS" --user "$USER_NAME" \
+  -n "notify sleep" --tool "$SCRIPT_TOOL" --output /workspace/out "$SLEEP_SH")" \
+  || fail "sleep job submit failed"
+NJID="$(printf '%s\n' "$SUBMIT_OUT" | awk '/^submitted /{print $2; exit}')"
+[ -n "$NJID" ] || fail "could not read the sleep job id"
+NINST="$USER_NAME-$SCRIPT_TOOL-$NJID"
+# The instance record appears when the queue claims the job; poll until the
+# title shows it (snapshot consumers are eventually consistent, ≤ one tick).
+for _ in $(seq 1 $((TIMEOUT * 2))); do
+  TASKS_HTML="$(curl -fsS -b "$CJ" "$BASE/tasks")" || fail "/tasks fetch failed"
+  if contains "$TASKS_HTML" '<title>任务（'; then break; fi
+  sleep 0.5
+done
+contains "$TASKS_HTML" '<title>任务（' || fail "live list title carries no unfinished count"
+for _ in $(seq 1 $((TIMEOUT * 2))); do
+  if grep -q '^state: succeeded' "$DATA/instances/$NINST.yaml" 2>/dev/null; then break; fi
+  if grep -qE '^state: (failed|stopped)' "$DATA/instances/$NINST.yaml" 2>/dev/null; then
+    fail "sleep job ended as $(grep '^state:' "$DATA/instances/$NINST.yaml")"
+  fi
+  sleep 0.5
+done
+grep -q '^state: succeeded' "$DATA/instances/$NINST.yaml" 2>/dev/null || fail "sleep job did not succeed"
+# Everything else in this script has finished by now, so the count must drop
+# (the site title is config-driven, so assert the shape, not a hardcoded name).
+TASKS_HTML="$(curl -fsS -b "$CJ" "$BASE/tasks")" || fail "/tasks fetch failed"
+contains "$TASKS_HTML" '<title>任务（' && fail "finished list must drop the count from the title"
+contains "$TASKS_HTML" '<title>任务 — ' || fail "finished list must keep the plain title"
+contains "$TASKS_HTML" "href=\"/tasks/$NINST#artifacts\"" || fail "artifacts cell is not a link to #artifacts"
+http_contains 'id="artifacts"' -b "$CJ" "$BASE/tasks/$NINST" || fail "detail page has no artifacts anchor"
+pass "标题计数随生命周期出现/消失，产物列可点且有锚点"
+
 echo
-printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor → svc reconcile 退出码 → job list 过滤 → 提交事实/重跑 → 日志搜索 → 上传 → 资源页降噪 → 首页聚合 → 表单配额 → 流程运行页\n'
+printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor → svc reconcile 退出码 → job list 过滤 → 提交事实/重跑 → 日志搜索 → 上传 → 资源页降噪 → 首页聚合 → 表单配额 → 流程运行页 → 任务状态可见性\n'

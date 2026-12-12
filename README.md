@@ -942,6 +942,15 @@ curl -b cj -o out.tsv \
   随后 `EventSource` 连上 `/api/jobs/<id>/logs?follow=1` 追加新行；实例结束时流自行关闭、
   状态徽章同步更新。
 
+列表页把未结束计数放进标签页标题（`任务（2 进行中）`，归零后恢复 `任务`），配合有未结束实例时的
+30s 自刷新，切回标签页就能看到进度；「产物」列是链接，直达详情页的产物区块；停在详情页时，
+任务结束会给标签页标题加 ✓ / ✗ / ■ 标记（需要 JavaScript）。
+
+**关掉浏览器也要知道？** 平台不新增邮件/webhook 通道，用既有机制：`state.yaml` 的
+`audit.forward_url` 把审计流外发到采集端（`instance.done` 带 state/exit，见审计一节），
+或让 agent 轮询 `srcos_list_instances` 发现终态、再用 `srcos_task_status` 确认单个实例。
+背景与取舍见 `docs/plans/2026-12-12-notification-plan.md`。
+
 ```bash
 # 一次性尾部（默认，纯文本；curl 与 agent 用这个）
 curl -b cj 'http://<gateway>/api/jobs/<id>/logs?tail=200'
