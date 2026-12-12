@@ -707,10 +707,6 @@ func runSvcStart(args []string) {
 		os.Exit(1)
 	}
 
-	if err := runtime.WriteServiceManifest(*jf.configDir, user, t.ID, j); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not persist the service parameters: %v\n", err)
-	}
-
 	printInstance(inst)
 	fmt.Printf("\nroute    http://<gateway>/%s\n", strings.TrimPrefix(inst.RoutePath, "/"))
 	if n := routes.Len(); n > 0 {
@@ -755,7 +751,6 @@ func runSvcStop(args []string) {
 		"tool":  inst.Tool,
 		"owner": inst.User,
 	})
-	_ = runtime.WriteServiceManifest(*configDir, user, *toolID, nil)
 	fmt.Printf("stopped %s\n", inst.ID)
 }
 

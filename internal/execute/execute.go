@@ -807,11 +807,6 @@ func (c *Controller) StartService(ctx context.Context, ident agenttoken.Identity
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	// Persist the parameters next to the workspace so a gateway restart (or a
-	// later restart of the service) can rebuild it with the same inputs.
-	if werr := runtime.WriteServiceManifest(c.opts.ConfigDir, ident.User, t.ID, j); werr != nil {
-		log.Printf("[srcos] service manifest %s/%s: %v", ident.User, t.ID, werr)
-	}
 	auditLine(ident, "instance.started", fmt.Sprintf("tool=%s instance=%s state=%s", t.ID, inst.ID, inst.State))
 	return &StartServiceResult{
 		InstanceID: inst.ID,

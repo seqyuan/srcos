@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -2416,25 +2415,6 @@ func (r *Runner) reportOutputs(spec *sandbox.Spec, declared []string, degraded b
 		out = append(out, d)
 	}
 	return out
-}
-
-// JobManifestPath is where a service's effective parameters are recorded, so a
-// restarted SRCOS can restart the service with the same inputs.
-func JobManifestPath(configDir, user, toolID string) string {
-	return filepath.Join(config.WorkspaceDir(configDir, user, toolID), "srcos-service.json")
-}
-
-// WriteServiceManifest persists a service's parameters next to its workspace.
-func WriteServiceManifest(configDir, user, toolID string, j *job.Job) error {
-	path := JobManifestPath(configDir, user, toolID)
-	if j == nil {
-		return os.Remove(path)
-	}
-	data, err := json.MarshalIndent(j, "", "  ")
-	if err != nil {
-		return err
-	}
-	return safefs.WriteFileBeneath(config.DataDir(configDir), path, append(data, '\n'), 0o644)
 }
 
 // PortPoolDefault is the range service instances are placed in.

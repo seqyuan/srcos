@@ -311,7 +311,6 @@ func (h *Handler) adminStartInstance(w http.ResponseWriter, r *http.Request, use
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	_ = runtime.WriteServiceManifest(h.opts.ConfigDir, user, t.ID, nil)
 
 	h.auditChange(r, agenttoken.HumanIdentity(username), "instance.started", "instance", inst.ID, map[string]any{
 		"tool":  t.ID,
