@@ -23,6 +23,10 @@ func TestServiceToolPageOffersLifecycle(t *testing.T) {
 		"启动服务",                  // the form's action label
 		"/api/tools/", "/start", // the script routes services to the start endpoint
 		"svcStop(&#34;alice-web-svc&#34;)", // the stop button
+		"svcRestart(&#34;web&#34;)",        // the restart button (ADR-033)
+		"重启",                               // its label
+		"sendStart(false)",                 // start is safe by default (no-op first)
+		"r.status === 409",                 // only a conflict escalates to replace
 		"打开服务",                             // the route link
 		`href="/proxy/alice/web/"`,         // and where it points
 		"运行中",
@@ -39,6 +43,20 @@ func TestServiceToolPageWithoutInstance(t *testing.T) {
 	html := ToolFormPage("srcos", "alice", svc, nil, nil, QuotaView{})
 	if !strings.Contains(html, "未运行") {
 		t.Error("a service with no instance must say so")
+	}
+	if strings.Contains(html, "svcStop(") {
+		t.Error("there is nothing to stop")
+	}
+}
+
+// A stopped instance still offers "restart with the last parameters": the
+// record is there, so the user can bring it back without refilling the form.
+func TestServiceToolPageStoppedOffersRestart(t *testing.T) {
+	svc := &tool.Tool{ID: "web", Name: "Web", Kind: tool.KindService, Version: "1.0.0"}
+	inst := &inspect.InstanceView{ID: "alice-web-svc", Tool: "web", Kind: "service", State: "stopped"}
+	html := ToolFormPage("srcos", "alice", svc, nil, inst, QuotaView{})
+	if !strings.Contains(html, "用上次参数重启") || !strings.Contains(html, "svcRestart(&#34;web&#34;)") {
+		t.Error("a stopped instance must offer restart from its record")
 	}
 	if strings.Contains(html, "svcStop(") {
 		t.Error("there is nothing to stop")

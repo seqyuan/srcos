@@ -323,8 +323,10 @@ func servicePanel(inst *inspect.InstanceView) string {
 	}
 	if !live {
 		fmt.Fprintf(&b, ` · <a href="/tasks/%s">上次运行</a>`, esc(url.PathEscape(inst.ID)))
+		fmt.Fprintf(&b, `<button type="button" class="svc-restart" onclick="svcRestart(%s)">用上次参数重启</button>`, jsString(inst.Tool))
 	} else {
 		fmt.Fprintf(&b, ` · <a href="/tasks/%s">详情与日志</a>`, esc(url.PathEscape(inst.ID)))
+		fmt.Fprintf(&b, `<button type="button" class="svc-restart" onclick="svcRestart(%s)">重启</button>`, jsString(inst.Tool))
 		fmt.Fprintf(&b, `<button type="button" class="svc-stop" onclick="svcStop(%s)">停止</button>`, jsString(inst.ID))
 	}
 	b.WriteString(`</div>`)
@@ -488,6 +490,22 @@ var toolFormScript = `
     }).catch(function (err) { alert('错误：' + (err.message || err)); });
   };
 
+  // svcRestart is the third verb: an explicit new process from the recorded
+  // submission (ADR-033). It works on a live instance (replace) and on a
+  // stopped/failed one ("start it again with the last parameters").
+  window.svcRestart = function (toolID) {
+    if (!confirm('重启这个服务？将用记录的参数停旧起新（运行中的进程会被替换）。')) return;
+    fetch('/api/tools/' + encodeURIComponent(toolID) + '/restart', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' }, body: '{}'
+    }).then(function (r) {
+      return r.json().then(function (b) { return { ok: r.ok, body: b }; });
+    }).then(function (r) {
+      if (!r.ok) throw new Error(r.body && r.body.error ? r.body.error : '重启失败');
+      location.reload();
+    }).catch(function (err) { alert('错误：' + (err.message || err)); });
+  };
+
   form.addEventListener('submit', function (ev) {
     ev.preventDefault();
     var fd = new FormData(form);
@@ -514,7 +532,46 @@ var toolFormScript = `
     // Both paths accept resource overrides (clamped to the tool's ceiling).
     if (Object.keys(res).length) body.resources = res;
 
-    out.textContent = service ? '启动中（要等探活，可能要几十秒）…' : '提交中…';
+    // A service start is safe by default: identical params are a no-op (the
+    // running process is untouched). Only a 409 (a live instance with different
+    // params) escalates to an explicit, confirmed replace — so editing nothing
+    // and clicking start never kills a running service (ADR-033).
+    function reportStart(r) {
+      if (r.body.state === 'running') {
+        out.textContent = r.body.noOp ? '参数相同，服务已在运行（未重启）。' : '服务已启动，正在刷新…';
+        setTimeout(function () { location.reload(); }, 600);
+      } else {
+        out.textContent = '服务未能运行：' + (r.body.error || r.body.state || '未知原因');
+      }
+    }
+    function sendStart(replace) {
+      var b = { name: body.name, params: body.params };
+      if (Object.keys(res).length) b.resources = res;
+      if (replace) b.replace = true;
+      out.textContent = '启动中（要等探活，可能要几十秒）…';
+      fetch(url, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b)
+      }).then(function (r) {
+        return r.json().then(function (bb) { return { ok: r.ok, status: r.status, body: bb }; });
+      }).then(function (r) {
+        if (!r.ok) {
+          if (r.status === 409 && !replace) {
+            if (confirm('已有运行中的实例且参数不同：用当前表单参数替换它？')) { sendStart(true); return; }
+            out.textContent = '已取消，未替换运行中的实例。';
+            return;
+          }
+          throw new Error(r.body && r.body.error ? r.body.error : '请求失败');
+        }
+        reportStart(r);
+      }).catch(function (err) { out.textContent = '错误：' + (err.message || err); });
+    }
+    if (service) {
+      sendStart(false);
+      return;
+    }
+
+    out.textContent = '提交中…';
     fetch(url, {
       method: 'POST',
       credentials: 'same-origin',
@@ -524,15 +581,6 @@ var toolFormScript = `
       return r.json().then(function (b) { return { ok: r.ok, body: b }; });
     }).then(function (r) {
       if (!r.ok) throw new Error(r.body && r.body.error ? r.body.error : '请求失败');
-      if (service) {
-        if (r.body.state === 'running') {
-          out.textContent = '服务已启动，正在刷新…';
-          setTimeout(function () { location.reload(); }, 600);
-        } else {
-          out.textContent = '服务未能运行：' + (r.body.error || r.body.state || '未知原因');
-        }
-        return;
-      }
       out.innerHTML = '已提交任务 <code>' + r.body.jobId + '</code>，网关的队列会立即开始执行。' +
         '到 <a href="/tasks">任务</a> 看状态与实时日志。';
     }).catch(function (err) {
@@ -553,6 +601,9 @@ const toolFormCSS = `<style>
 .svc-dot.bad { background: var(--danger); }
 .svc-stop { margin-left: auto; padding: 4px 14px; border-radius: var(--r-pill); border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent); background: transparent; color: var(--danger); font-size: 12.5px; cursor: pointer; }
 .svc-stop:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.svc-restart { margin-left: auto; padding: 4px 14px; border-radius: var(--r-pill); border: 1px solid var(--border); background: transparent; color: var(--text); font-size: 12.5px; cursor: pointer; }
+.svc-restart:hover { background: var(--bg-hover, rgba(127,127,127,0.1)); }
+.svc-restart + .svc-stop { margin-left: 0; }
 .quota-line { font-size: 12.5px; margin: 8px 0 0; }
 details.adv { margin: 16px 0; border: 1px solid var(--border); border-radius: var(--r-card); background: var(--bg-panel); padding: 10px 16px; }
 details.adv summary { cursor: pointer; font-size: 13px; color: var(--text-muted); font-weight: 550; }
