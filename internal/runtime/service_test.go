@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/seqyuan/srcos/internal/job"
 	"github.com/seqyuan/srcos/internal/portpool"
 	"github.com/seqyuan/srcos/internal/route"
 	"github.com/seqyuan/srcos/internal/tool"
@@ -99,6 +100,36 @@ lifecycle:
 		},
 		routes: routes,
 		ports:  ports,
+	}
+}
+
+// TestServiceKeepsCallerDisplayName pins the fix for the silent name drop:
+// newServiceInstance used to write JobName: t.Name, discarding whatever the
+// caller put in job.Name (form "任务名", `svc start -n`). The record is what
+// /tasks and inspect.InstanceView display, so the user's name must survive.
+func TestServiceKeepsCallerDisplayName(t *testing.T) {
+	h := newServiceHarness(t)
+	tl := h.tool(t)
+	ctx := context.Background()
+
+	j := &job.Job{SchemaVersion: 1, Name: "alice 的演示服务", Params: map[string]any{}}
+	inst, err := h.runner.StartService(ctx, tl, j)
+	if err != nil {
+		t.Fatalf("StartService: %v", err)
+	}
+	defer func() { _ = h.runner.StopService(ctx, inst) }()
+	if inst.State != StateRunning {
+		t.Fatalf("state = %s (%s)", inst.State, inst.Error)
+	}
+	if inst.JobName != j.Name {
+		t.Fatalf("JobName = %q, want the caller's %q", inst.JobName, j.Name)
+	}
+	saved, err := LoadInstance(InstancePath(h.configDir, inst.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.JobName != j.Name {
+		t.Fatalf("recorded JobName = %q, want %q", saved.JobName, j.Name)
 	}
 }
 

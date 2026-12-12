@@ -977,13 +977,20 @@ func (r *Runner) StartServiceWithStarted(ctx context.Context, t *tool.Tool, j *j
 // SRCOS instantiates and the one it forwards to. They differ in where the
 // endpoint comes from, not in what an instance *is*.
 func newServiceInstance(t *tool.Tool, prep *prepared, j *job.Job) *Instance {
+	// The caller's display name wins: the form's "任务名" and `svc start -n`
+	// are facts about this instance, not about the tool. Falling back to the
+	// tool name keeps unnamed starts readable.
+	name := t.Name
+	if j != nil && strings.TrimSpace(j.Name) != "" {
+		name = j.Name
+	}
 	inst := &Instance{
 		ID:         InstanceID(prep.paths.User, t.ID, ""),
 		User:       prep.paths.User,
 		Tool:       t.ID,
 		ToolDigest: t.Digest,
 		Kind:       string(t.Kind),
-		JobName:    t.Name,
+		JobName:    name,
 		State:      StatePending,
 		Backend:    string(t.Backend),
 		Sandbox:    string(t.Sandbox),
