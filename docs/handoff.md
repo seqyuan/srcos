@@ -11,7 +11,7 @@
 > | 这台机器的实测环境事实 | [`environments.md`](environments.md) |
 > | **目标 / 现状 / 下一步 / 已踩的坑** | **本文** |
 >
-> 2026-12-12（**UI 评审与借鉴方案（提案，待拍板）**）：Playwright 实测 9 个页面 + 对比 6 个开源平台（Open OnDemand / Galaxy / Windmill / JupyterHub / Homepage·Coolify / Argo·Kestra），产出 [`plans/2026-12-12-ui-review-and-borrowing-plan.md`](plans/2026-12-12-ui-review-and-borrowing-plan.md)：9 项实测缺口（G1–G9）、P0/P1/P2 路线与明确不借清单。核心结论：缺口几乎都不缺数据（参数在 job.json、配额在 grant、流程状态在 run 记录），缺的是展示层。P0 三项：任务详情参数/版本+同参数重跑、仪表盘聚合、配额可见+表单分层。**未动代码**；待拍板后开工，进度记本文。
+> 2026-12-12（**UI 评审与借鉴方案（提案，待拍板）**）：Playwright 实测 9 个页面 + 对比 6 个开源平台（Open OnDemand / Galaxy / Windmill / JupyterHub / Homepage·Coolify / Argo·Kestra），产出 [`plans/2026-12-12-ui-review-and-borrowing-plan.md`](plans/2026-12-12-ui-review-and-borrowing-plan.md)：9 项实测缺口（G1–G9）、P0/P1/P2 路线与明确不借清单。核心结论：缺口几乎都不缺数据（参数在 job.json、配额在 grant、流程状态在 run 记录），缺的是展示层。P0 三项：任务详情参数/版本+同参数重跑、仪表盘聚合、配额可见+表单分层。**未动代码**；待拍板后开工，进度记本文。同日审稿人修订（新增 §0.5 可信度分层、D1–D4 决策、工作量还原），经逐条对代码复核：主体采纳，修正其四处新错误（flowrun.yaml 实为工具可写 /flow rw、任务列表无 30s 刷新、ADR-018 误引、日志不在 resources scope），补流程节点作业禁重跑。
 >
 > 2026-12-11（**v0.3.0 发版**）：`1138818`（安全/可靠性评审批次）与 `eb3e372`（使用逻辑评审 P0）之后，release commit `d46bf54` + annotated tag `v0.3.0` 已推送；release.yml run `48766320338` 全绿（含 `-race` + 降级 e2e 门禁，首次实跑新门禁）。资产：linux amd64/arm64 + SHA256SUMS；实测下载 amd64 包 `sha256sum -c` 通过、`--version` = SRCOS v0.3.0、`job --help` 退出 0。Node 20 action 警告仍为环境提示，不影响发布。
 >
