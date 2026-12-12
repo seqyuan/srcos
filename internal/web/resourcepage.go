@@ -14,6 +14,15 @@ import (
 // base.css because the viewer is one page, and keeping its rules beside the
 // markup that uses them keeps the two in step.
 const resourceCSS = `<style>
+.rv-recent { list-style: none; padding: 0; margin: 0 0 22px; border: 1px solid var(--border); border-radius: var(--r-card); background: var(--bg-panel); overflow: hidden; }
+.rv-recent li { display: flex; gap: 12px; align-items: baseline; padding: 9px 14px; border-bottom: 1px solid var(--border); font-size: 13.5px; }
+.rv-recent li:last-child { border-bottom: none; }
+.rv-recent a { color: var(--accent); text-decoration: none; }
+.rv-recent a:hover { text-decoration: underline; }
+.rv-recent-meta { margin-left: auto; color: var(--text-muted); font-size: 12px; white-space: nowrap; }
+.rv-count { font-size: 12px; color: var(--text-muted); }
+.rv-empty-scopes { margin-top: 14px; }
+.rv-empty-scopes summary { cursor: pointer; font-size: 13px; color: var(--text-muted); }
 .rv-upload { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 14px 0 0; padding: 12px 14px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--r-card); font-size: 13px; }
 .rv-upload button { padding: 6px 16px; border-radius: var(--r-pill); border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 13px; cursor: pointer; }
 .rv-upload button:hover { background: var(--hover); }
@@ -201,7 +210,7 @@ func ResourceErrorPage(siteTitle, msg string) string {
 
 // ResourceScopesPage is the landing page: the roots this user may browse, so
 // the viewer is reachable without knowing an address by heart.
-func ResourceScopesPage(siteTitle string, scopes []inspect.ResourceScope) string {
+func ResourceScopesPage(siteTitle string, scopes []inspect.ResourceScope, recent []inspect.RecentFile, usage map[string]int) string {
 	var b strings.Builder
 	b.WriteString(resourceCSS)
 	b.WriteString(`<main class="wrap rv"><p class="crumb"><a href="/">仪表盘</a> / 资源</p>`)
@@ -214,22 +223,39 @@ func ResourceScopesPage(siteTitle string, scopes []inspect.ResourceScope) string
 		return PageShell(siteTitle, "资源", b.String())
 	}
 
-	var home, workspaces, storages []inspect.ResourceScope
+	var home, workspaces, storages, emptyWorkspaces []inspect.ResourceScope
 	for _, s := range scopes {
 		switch s.Kind {
 		case "workspace":
-			workspaces = append(workspaces, s)
+			// A workspace exists for every granted tool, whether or not the tool
+			// was ever run. Listing eight empty rows as equals buries the two
+			// that have something in them (UI review G9).
+			if usage[scopeKey(s)] == 0 {
+				emptyWorkspaces = append(emptyWorkspaces, s)
+			} else {
+				workspaces = append(workspaces, s)
+			}
 		case "storage":
 			storages = append(storages, s)
 		default:
 			home = append(home, s)
 		}
 	}
+	if len(recent) > 0 {
+		b.WriteString(recentFilesSection(recent))
+	}
 	b.WriteString(`<div class="rv-scopes">`)
-	writeScopeGroup(&b, "我的", home)
-	writeScopeGroup(&b, "工作区", workspaces)
-	writeScopeGroup(&b, "共享数据", storages)
+	writeScopeGroup(&b, "我的", home, usage)
+	writeScopeGroup(&b, "工作区", workspaces, usage)
+	writeScopeGroup(&b, "共享数据", storages, usage)
 	b.WriteString(`</div>`)
+	if len(emptyWorkspaces) > 0 {
+		// Collapsed, not hidden: the scope is still browsable, it just is not
+		// worth screen space until it has something in it.
+		fmt.Fprintf(&b, `<details class="rv-empty-scopes"><summary>空工作区（%d）</summary><div class="rv-scopes">`, len(emptyWorkspaces))
+		writeScopeGroup(&b, "", emptyWorkspaces, usage)
+		b.WriteString(`</div></details>`)
+	}
 
 	if len(storages) == 0 {
 		b.WriteString(`<p class="muted rv-note">还没有任何工具声明 <code>requires_storages</code>，因此没有共享数据可选
@@ -239,21 +265,58 @@ func ResourceScopesPage(siteTitle string, scopes []inspect.ResourceScope) string
 	return PageShell(siteTitle, "资源", b.String())
 }
 
-func writeScopeGroup(b *strings.Builder, title string, scopes []inspect.ResourceScope) {
+func writeScopeGroup(b *strings.Builder, title string, scopes []inspect.ResourceScope, usage map[string]int) {
 	if len(scopes) == 0 {
 		return
 	}
-	fmt.Fprintf(b, `<h2 class="rv-group">%s</h2><ul class="rv-scope-list">`, esc(title))
+	if title != "" {
+		fmt.Fprintf(b, `<h2 class="rv-group">%s</h2>`, esc(title))
+	}
+	b.WriteString(`<ul class="rv-scope-list">`)
 	for _, s := range scopes {
 		addr := resource.Address{Provider: resource.ProviderFile, Scope: s.Scope, Tool: s.Tool}
 		mode := ""
 		if s.Mode != "" {
 			mode = ` <span class="rv-mode">` + esc(s.Mode) + `</span>`
 		}
-		fmt.Fprintf(b, `<li><a href="/view?src=%s">%s</a>%s<div class="rv-scope-src">%s</div></li>`,
-			url.QueryEscape(addr.String()), esc(s.Name), mode, esc(addr.String()))
+		count := ""
+		if s.Kind == "workspace" || s.Kind == "home" {
+			if n := usage[scopeKey(s)]; n > 0 {
+				count = fmt.Sprintf(` <span class="rv-count">%d 项</span>`, n)
+			}
+		}
+		fmt.Fprintf(b, `<li><a href="/view?src=%s">%s</a>%s%s<div class="rv-scope-src">%s</div></li>`,
+			url.QueryEscape(addr.String()), esc(s.Name), mode, count, esc(addr.String()))
 	}
 	b.WriteString(`</ul>`)
+}
+
+// scopeKey identifies a scope row for the usage map (workspaces repeat the
+// "workspace" scope once per tool).
+func scopeKey(s inspect.ResourceScope) string {
+	return s.Kind + "\x00" + s.Scope + "\x00" + s.Tool
+}
+
+// recentFilesSection lists what changed lately, which is what a user comes to
+// this page for after a run finishes.
+func recentFilesSection(files []inspect.RecentFile) string {
+	var b strings.Builder
+	b.WriteString(`<h2 class="rv-group">最近文件</h2><ul class="rv-recent">`)
+	for _, f := range files {
+		fmt.Fprintf(&b, `<li><a href="/view?src=%s">%s</a><span class="rv-recent-meta">%s · %s · %s</span></li>`,
+			url.QueryEscape(f.Addr()), esc(f.Name),
+			esc(scopeLabel(f)), esc(humanBytes(f.Size)), esc(f.ModTime.Format("01-02 15:04")))
+	}
+	b.WriteString(`</ul>`)
+	return b.String()
+}
+
+// scopeLabel names where a recent file lives, short enough for one line.
+func scopeLabel(f inspect.RecentFile) string {
+	if f.Scope == "workspace" {
+		return "工作区 · " + f.Tool
+	}
+	return "home"
 }
 
 // ── bodies ───────────────────────────────────────────────────────────────

@@ -1084,6 +1084,13 @@ code="$(curl -s -o /dev/null -w '%{http_code}' -b "$CJ" -X POST "$BASE/api/resou
 grep -rq '"action":"upload"' "$AUDDIR" 2>/dev/null || fail "upload not audited"
 pass "上传：201/409/覆盖/只读拒绝/0644/审计"
 
+# Resource chooser (UI review G9): never-used workspaces collapse, entry counts
+# and the recent-file list are real (bounded walks, not decoration).
+http_contains '空工作区' -b "$CJ" "$BASE/view" || fail "empty workspaces are not collapsed"
+http_contains '最近文件' -b "$CJ" "$BASE/view" || fail "the chooser has no recent files section"
+http_contains 'upload-me.txt' -b "$CJ" "$BASE/view" || fail "the uploaded file is not among the recent files"
+pass "资源页折叠空工作区并列出最近文件"
+
 # ── 27. 首页聚合（P0-2）───────────────────────────────────
 step 27 "首页聚合：最近任务 + 工具入口"
 # The home page reads the scan-tick snapshot (10s tick, 30s TTL), so a just-
@@ -1195,4 +1202,4 @@ shopt -u nocasematch
 pass "已取消的运行拒绝 resume（与 CLI 同一条规则）"
 
 echo
-printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor → svc reconcile 退出码 → job list 过滤 → 提交事实/重跑 → 日志搜索 → 上传 → 首页聚合 → 表单配额 → 流程运行页\n'
+printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor → svc reconcile 退出码 → job list 过滤 → 提交事实/重跑 → 日志搜索 → 上传 → 资源页降噪 → 首页聚合 → 表单配额 → 流程运行页\n'

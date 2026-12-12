@@ -487,7 +487,17 @@ func (s *Server) handleView(w http.ResponseWriter, r *http.Request) {
 			sendHTML(w, api.ErrorStatus(err), web.ResourceErrorPage(s.siteTitle, err.Error()))
 			return
 		}
-		sendHTML(w, 200, web.ResourceScopesPage(s.siteTitle, scopes))
+		// Per-scope entry counts (to collapse never-used workspaces) and the
+		// recent-file list. Both are bounded walks; the page must not become a
+		// filesystem survey.
+		usage := make(map[string]int, len(scopes))
+		for _, sc := range scopes {
+			if sc.Kind == "storage" {
+				continue // shared data is not "counted": it is not the user's tree
+			}
+			usage[sc.Kind+"\x00"+sc.Scope+"\x00"+sc.Tool] = reader.ScopeUsage(username, sc)
+		}
+		sendHTML(w, 200, web.ResourceScopesPage(s.siteTitle, scopes, reader.RecentFiles(username, 8), usage))
 		return
 	}
 

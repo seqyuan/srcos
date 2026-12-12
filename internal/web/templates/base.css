@@ -210,3 +210,32 @@ button:active, .btn:active { transform: scale(0.97); }
   text-decoration: none;
 }
 .login-card .cancel-link:hover { color: var(--text); text-decoration: none; }
+
+/* ── Narrow screens: tables scroll, they do not squeeze ──────────────────
+   Every table in SRCOS (tasks, admin, audit, resource listings) has six or
+   more columns with monospace ids; at 380px a squeezed table is unreadable and
+   a wrapped one is worse (ids break mid-token). Instead each table card becomes
+   a horizontal scroll container, so the row stays a row and the id stays one
+   token. This is CSS-only on purpose: the pages are server-rendered and must
+   stay usable without JavaScript (ADR-012).
+
+   The selector list is deliberately by structure (any card/container that wraps
+   a table) rather than by adding a class to a dozen templates: a new table on a
+   new page then gets the behaviour for free. */
+@media (max-width: 720px) {
+  .wrap { padding-left: 12px; padding-right: 12px; }
+  /* !important because the page templates set `overflow: hidden` on their own
+     cards (inline <style>, which comes after this file). Only the x axis is
+     forced: vertical clipping of long tables must keep working. */
+  .tk-card, .adm-card, .fl-card, .rv-scopes, .rv-recent {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+  .tk-table, .adm, .fl-table, .rv-dir { min-width: 560px; }
+  /* Admin forms stack instead of shrinking; a 90px input is not a form. */
+  .grant-form label, .adm-actions { width: 100%; }
+  .grant-form input[type="text"], .grant-form input[type="number"] { width: 100%; }
+  /* Log lines stay horizontally scrollable and never wrap (wrapping a stack
+     trace makes it unreadable). */
+  .tk-log-pre, .rv-code { overflow-x: auto; }
+}
