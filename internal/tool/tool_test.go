@@ -1060,3 +1060,28 @@ ingress: {port: 8080}
 		})
 	}
 }
+
+// TestValidateRejectsOutputEnvCollision pins the ADR-032 naming rule: two
+// output names that map to the same SRCOS_OUTPUT_* variable are rejected at
+// registration, not silently shadowed at run time.
+func TestValidateRejectsOutputEnvCollision(t *testing.T) {
+	yaml := `
+schemaVersion: 1
+id: demo
+version: 0.1.0
+name: Demo
+kind: task
+backend: local
+entry: work.sh
+resources: {cpu: 1, memory: "1Gi", walltime: "0:01:00"}
+interface:
+  outputs:
+    - {name: foo-bar, type: directory}
+    - {name: foo_bar, type: directory}
+`
+	dir := writeTool(t, map[string]string{"tool.yaml": yaml, "work.sh": minimalWork})
+	_, err := Load(dir)
+	if err == nil || !strings.Contains(err.Error(), "collides") {
+		t.Fatalf("err = %v, want the env-mapping collision rejection", err)
+	}
+}

@@ -662,3 +662,56 @@ func TestNameLengthCountsCharactersNotBytes(t *testing.T) {
 		t.Fatal("201 CJK characters must be rejected")
 	}
 }
+
+// TestEffectiveOutputs pins ADR-032: no declared outputs → one platform
+// default per interface output; an explicit list wins; a tool without
+// interface outputs keeps the old "any declared path" semantics.
+func TestEffectiveOutputs(t *testing.T) {
+	tl := demoTool() // declares one output: outs
+	if got := EffectiveOutputs(&Job{}, tl); len(got) != 1 || got[0] != "/workspace/out/outs" {
+		t.Fatalf("defaults = %v, want [/workspace/out/outs]", got)
+	}
+	if got := EffectiveOutputs(nil, tl); len(got) != 1 || got[0] != "/workspace/out/outs" {
+		t.Fatalf("nil job defaults = %v", got)
+	}
+	explicit := []string{"/workspace/custom"}
+	if got := EffectiveOutputs(&Job{Outputs: explicit}, tl); len(got) != 1 || got[0] != "/workspace/custom" {
+		t.Fatalf("explicit = %v, want the submission's own path", got)
+	}
+	noIface := demoTool()
+	noIface.Interface.Outputs = nil
+	if got := EffectiveOutputs(&Job{}, noIface); got != nil {
+		t.Fatalf("no interface outputs, no defaults: %v", got)
+	}
+	if got := EffectiveOutputs(&Job{Outputs: explicit}, noIface); len(got) != 1 || got[0] != "/workspace/custom" {
+		t.Fatalf("legacy semantics must keep arbitrary paths: %v", got)
+	}
+}
+
+func TestOutputEnvName(t *testing.T) {
+	if got := OutputEnvName("outs"); got != "SRCOS_OUTPUT_OUTS" {
+		t.Fatalf("OutputEnvName(outs) = %q", got)
+	}
+	if got := OutputEnvName("foo-bar"); got != "SRCOS_OUTPUT_FOO_BAR" {
+		t.Fatalf("OutputEnvName(foo-bar) = %q, want the SRCOS_PARAM_* rule", got)
+	}
+}
+
+// TestValidateOutputCountMismatch pins the positional contract: an explicit
+// list must have exactly one path per declared interface output.
+func TestValidateOutputCountMismatch(t *testing.T) {
+	tl := demoTool()
+	j := &Job{SchemaVersion: 1, Name: "x", Outputs: []string{"/workspace/a", "/workspace/b"}}
+	err := Validate(j, tl)
+	if err == nil || !strings.Contains(err.Error(), "by position") {
+		t.Fatalf("err = %v, want the positional-count rejection", err)
+	}
+	j.Outputs = []string{"/workspace/a"}
+	if err := Validate(j, tl); err != nil {
+		t.Fatalf("one path for one declared output must pass: %v", err)
+	}
+	j.Outputs = nil
+	if err := Validate(j, tl); err != nil {
+		t.Fatalf("no outputs means the platform fills defaults, not a rejection: %v", err)
+	}
+}

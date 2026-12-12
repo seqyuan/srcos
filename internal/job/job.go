@@ -25,6 +25,7 @@ import (
 
 	"github.com/seqyuan/srcos/internal/config"
 	"github.com/seqyuan/srcos/internal/safefs"
+	"github.com/seqyuan/srcos/internal/sandbox"
 	"github.com/seqyuan/srcos/internal/tool"
 )
 
@@ -238,6 +239,12 @@ func Validate(j *Job, t *tool.Tool) error {
 			bad("outputs[%d] %q must be an absolute sandbox path", i, o)
 		}
 	}
+	// Positional correspondence (ADR-032): when the tool declares interface
+	// outputs, an explicit list must have exactly one path per declared output,
+	// in order. An empty list is fine — the platform fills the defaults.
+	if n := len(t.Interface.Outputs); n > 0 && len(j.Outputs) > 0 && len(j.Outputs) != n {
+		bad("outputs: the interface declares %d output(s) but %d path(s) were submitted; they correspond by position (submit none to get the defaults)", n, len(j.Outputs))
+	}
 
 	if len(problems) == 0 {
 		return nil
@@ -267,8 +274,18 @@ func asString(v any) string {
 // ParamEnvName maps an interface input name to its injected environment
 // variable: uppercase, '-' -> '_', prefixed with SRCOS_PARAM_ (tool-spec §4.1).
 func ParamEnvName(name string) string {
-	up := strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
-	return "SRCOS_PARAM_" + up
+	return envName("SRCOS_PARAM_", name)
+}
+
+// OutputEnvName is the SRCOS_OUTPUT_<NAME> spelling of an interface output
+// name — the same rule as SRCOS_PARAM_* (uppercase, -→_), so a tool author
+// learns one convention, not two (ADR-032).
+func OutputEnvName(name string) string {
+	return envName("SRCOS_OUTPUT_", name)
+}
+
+func envName(prefix, name string) string {
+	return prefix + tool.EnvNameSuffix(name)
 }
 
 // EffectiveParams is what the tool will actually see: every declared input
@@ -342,6 +359,34 @@ func EffectiveResources(j *Job, t *tool.Tool) tool.Resources {
 	}
 	if j.Resources.GPU > 0 && j.Resources.GPU <= out.GPU {
 		out.GPU = j.Resources.GPU
+	}
+	return out
+}
+
+// DefaultOutputPath is where an interface output lands when the submission
+// declared no outputs: under the builtin writable workspace, one directory
+// per declared name (ADR-032). This is what makes the fallback form produce
+// artifacts without the form knowing anything about paths.
+func DefaultOutputPath(name string) string {
+	return sandbox.PathWorkspace + "/out/" + name
+}
+
+// EffectiveOutputs is the list of output paths this run will actually use:
+// the submission's explicit list when it gave one, otherwise the platform
+// default for each declared interface output. A tool without interface
+// outputs keeps the old "any declared path" semantics (no defaults, no env
+// mapping). The runtime, the instance record and the environment injection
+// all read through this one function, so there is exactly one truth.
+func EffectiveOutputs(j *Job, t *tool.Tool) []string {
+	if j != nil && len(j.Outputs) > 0 {
+		return j.Outputs
+	}
+	if t == nil || len(t.Interface.Outputs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(t.Interface.Outputs))
+	for _, o := range t.Interface.Outputs {
+		out = append(out, DefaultOutputPath(o.Name))
 	}
 	return out
 }

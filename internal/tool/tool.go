@@ -270,6 +270,13 @@ type Resources struct {
 	VMem string `yaml:"v_mem,omitempty" json:"v_mem,omitempty"`
 }
 
+// EnvNameSuffix normalizes a parameter/output name into its environment
+// variable suffix: uppercase, -→_. One rule, shared by SRCOS_PARAM_* and
+// SRCOS_OUTPUT_* (job.envName) and by the registration-time collision check.
+func EnvNameSuffix(name string) string {
+	return strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+}
+
 // Res returns the tool's declared resources by value, or the zero value when
 // the tool declared none. Resources is a pointer so registration can tell
 // "declared" from "absent" (backend: external must not declare it); every
@@ -1140,6 +1147,7 @@ func (t *Tool) Validate() error {
 
 	// ── interface ───────────────────────────────────────────────────────
 	names := map[string]bool{}
+	outEnv := map[string]bool{}
 	for i, in := range t.Interface.Inputs {
 		where := fmt.Sprintf("interface.inputs[%d] (%s)", i, in.Name)
 		if !nameRe.MatchString(in.Name) {
@@ -1220,6 +1228,14 @@ func (t *Tool) Validate() error {
 			bad("%s: duplicate name (inputs and outputs share one namespace)", where)
 		}
 		names[out.Name] = true
+		// SRCOS_OUTPUT_<NAME> uppercases and maps -→_, so foo-bar and foo_bar
+		// would collide into one variable. Reject the collision at registration
+		// rather than let one output silently shadow another (ADR-032).
+		env := EnvNameSuffix(out.Name)
+		if outEnv[env] {
+			bad("%s: name collides with another output after env mapping (SRCOS_OUTPUT_%s)", where, env)
+		}
+		outEnv[env] = true
 		switch out.Type {
 		case OutFile, OutDirectory:
 		default:
