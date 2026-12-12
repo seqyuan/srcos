@@ -341,6 +341,7 @@ func (q *Queue) annotateBlocked(user string, t *tool.Tool, loaded *job.Loaded, r
 				Tags:      loaded.Job.Tags,
 				StartedAt: time.Now().UTC(),
 			}
+			runtime.RecordSubmissionFacts(cur, t, loaded.Job)
 		}
 		cur.BlockedReason = reason
 		return nil
@@ -431,6 +432,7 @@ func (q *Queue) recordFailure(user string, t *tool.Tool, loaded *job.Loaded, cau
 		StartedAt: now,
 		EndedAt:   now,
 	}
+	runtime.RecordSubmissionFacts(inst, t, loaded.Job)
 	if err := runtime.SaveInstance(path, inst); err != nil {
 		q.log("[srcos] task queue: could not record failure of %s: %v", instID, err)
 	}

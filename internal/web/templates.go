@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/seqyuan/srcos/internal/config"
+	"github.com/seqyuan/srcos/internal/inspect"
 )
 
 //go:embed templates/base.css
@@ -118,7 +120,26 @@ func LoginPage(siteTitle, errorMsg, next string) string {
 	return PageShell(siteTitle, "登录", body)
 }
 
-func DashboardPage(siteTitle, username string, services []config.ServiceConfig, writable, twoFAEnabled, admin bool) string {
+// DashboardPlatform aggregates the platform's own facts for the home page
+// (UI review P0-2, borrowing Open OnDemand's unified home): the caller's live
+// service instances, recent tasks, and granted tools. It is a new block ABOVE
+// the manual-forward card grid, never merged into it: config cards and
+// platform instances are two different things (plan §0.5), and the drag grid
+// only owns the cards.
+type DashboardPlatform struct {
+	Services []inspect.InstanceView // live (non-terminal) service instances
+	Recent   []inspect.InstanceView // newest tasks, any state, capped
+	Tools    []DashboardTool        // granted tools, quick links
+}
+
+// DashboardTool is one quick-link chip in the home page's tool row.
+type DashboardTool struct {
+	ID   string
+	Name string
+	Kind string
+}
+
+func DashboardPage(siteTitle, username string, services []config.ServiceConfig, writable, twoFAEnabled, admin bool, platform DashboardPlatform) string {
 	grouped := config.GroupServicesByCategory(services)
 	bootJSON := marshalScriptJSON(dashboardBoot{
 		Username: username,
@@ -128,13 +149,18 @@ func DashboardPage(siteTitle, username string, services []config.ServiceConfig, 
 
 	categoriesHTML := renderCategories(grouped, username, writable)
 	if categoriesHTML == "" {
-		categoriesHTML = `<p class="empty">暂无服务。点击顶部 + 添加转发。</p>`
+		// The primary CTA is the tool platform, not the legacy forwarder
+		// (plan D4): a new user's first step is running a tool, not adding a
+		// port forward.
+		categoriesHTML = `<p class="empty">暂无手工转发。去 <a href="/tools">工具目录</a> 跑第一个任务，或点顶部 + 添加转发。</p>`
 	}
+
+	platformHTML := renderPlatform(platform)
 
 	hintText := ""
 	readOnlyClass := ""
 	if writable {
-		hintText = "点击卡片访问服务；拖动卡片调整顺序与分类，点击顶部 + 添加。"
+		hintText = "去工具目录跑任务；下方卡片是手工转发，拖动可排序，点 + 添加。"
 	} else {
 		hintText = "当前配置不可由网关写入。请执行 <code>srcos passwd</code> 修复权限。"
 		readOnlyClass = " read-only"
@@ -165,11 +191,80 @@ func DashboardPage(siteTitle, username string, services []config.ServiceConfig, 
 		navLinks,
 		readOnlyClass,
 		hintText,
+		platformHTML,
 		categoriesHTML,
 		bootJSON,
 		dashboardScript,
 	)
 	return PageShell(siteTitle, "仪表盘", body)
+}
+
+// renderPlatform renders the home page's platform blocks. Everything here is
+// server-rendered (no JS needed to read it); the only script is the stop
+// button's fetch, the same shape the task page uses. Sections with no content
+// are omitted rather than shown empty.
+func renderPlatform(p DashboardPlatform) string {
+	var b strings.Builder
+	if len(p.Services) > 0 {
+		b.WriteString(`<section class="pf"><h2 class="pf-title">平台实例</h2><div class="pf-rows">`)
+		for _, v := range p.Services {
+			m := stateMeta(v.State)
+			name := v.Name
+			if name == "" {
+				name = v.Tool
+			}
+			open := ""
+			if v.RoutePath != "" && (v.State == "running" || v.State == "idle") {
+				open = fmt.Sprintf(`<a class="pf-open" href="%s/">打开</a>`, esc(v.RoutePath))
+			}
+			fmt.Fprintf(&b, `<div class="pf-row"><span class="tk-tag %s">%s</span><span class="pf-name">%s</span><span class="pf-tool mono">%s</span>%s<a class="pf-detail" href="/tasks/%s">详情</a><button type="button" class="pf-stop" onclick="pfStop(%s)">停止</button></div>`,
+				esc(m.Class), esc(m.Label), esc(name), esc(v.Tool), open,
+				esc(url.PathEscape(v.ID)), jsString(v.ID))
+		}
+		b.WriteString(`</div></section>`)
+	}
+	if len(p.Recent) > 0 {
+		b.WriteString(`<section class="pf"><h2 class="pf-title">最近任务</h2><div class="pf-rows">`)
+		for _, v := range p.Recent {
+			m := stateMeta(v.State)
+			name := v.Name
+			if name == "" {
+				name = v.ID
+			}
+			fmt.Fprintf(&b, `<div class="pf-row"><span class="tk-tag %s">%s</span><a class="pf-name" href="/tasks/%s">%s</a><span class="pf-tool mono">%s</span><span class="pf-time">%s</span></div>`,
+				esc(m.Class), esc(m.Label), esc(url.PathEscape(v.ID)), esc(name), esc(v.Tool), esc(humanTime(v.StartedAt)))
+		}
+		b.WriteString(`</div><p class="pf-more"><a href="/tasks">全部任务 →</a></p></section>`)
+	}
+	if len(p.Tools) > 0 {
+		b.WriteString(`<section class="pf"><h2 class="pf-title">工具</h2><div class="pf-chips">`)
+		for _, t := range p.Tools {
+			fmt.Fprintf(&b, `<a class="pf-chip" href="/tools/%s">%s<span class="pf-kind">%s</span></a>`,
+				esc(url.PathEscape(t.ID)), esc(t.Name), esc(t.Kind))
+		}
+		b.WriteString(`</div><p class="pf-more"><a href="/tools">工具目录 →</a></p></section>`)
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	// The stop button's fetch: same shape as the task page's tkStop. Installed
+	// only when a service row exists.
+	script := `<script>
+window.pfStop = function (id) {
+  if (!confirm('停止这个实例？')) return;
+  fetch('/api/jobs/' + encodeURIComponent(id) + '/cancel', {
+    method: 'POST', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' }, body: '{}'
+  }).then(function (r) {
+    if (!r.ok) return r.json().then(function (b) { throw new Error(b.error || '停止失败'); });
+    location.reload();
+  }).catch(function (err) { alert('错误：' + (err.message || err)); });
+};
+</script>`
+	if len(p.Services) == 0 {
+		script = ""
+	}
+	return b.String() + script
 }
 
 func NotFoundPage(siteTitle string) string {

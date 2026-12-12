@@ -3,10 +3,12 @@ package web
 import (
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/seqyuan/srcos/internal/inspect"
+	"github.com/seqyuan/srcos/internal/tool"
 )
 
 // This file renders the task list and one instance's detail page.
@@ -151,6 +153,14 @@ func TaskPage(siteTitle string, view inspect.InstanceView, artifacts []inspect.A
 	if !stateFinished(view.State) {
 		acts += fmt.Sprintf(`<button type="button" class="tk-stop" onclick="tkStop(%s)">停止</button>`, jsString(view.ID))
 	}
+	// Rerun (ADR-030): a finished task whose submission facts are recorded,
+	// not a flow node (the flow scheduler owns those) and not a script job
+	// (its work.sh is tool-writable). The button resubmits server-side from
+	// the record; the redacted params below are display only.
+	if view.Kind == "task" && stateFinished(view.State) && view.Tags["run"] == "" &&
+		!view.ScriptSubmission && view.Params != nil {
+		acts += fmt.Sprintf(`<button type="button" class="tk-rerun" onclick="tkRerun(%s)">同参数重跑</button>`, jsString(view.ID))
+	}
 	if acts != "" {
 		fmt.Fprintf(&b, `<p class="tk-actions">%s</p>`, acts)
 	}
@@ -182,6 +192,14 @@ func TaskPage(siteTitle string, view inspect.InstanceView, artifacts []inspect.A
 	if view.BlockedReason != "" && !stateFinished(view.State) {
 		rows = append(rows, [2]string{"等待原因", view.BlockedReason})
 	}
+	// Tool identity as it was at submit time (ADR-030): the version label is a
+	// snapshot, not version control; the digest is the audit clue (ADR-028).
+	if view.ToolVersion != "" {
+		rows = append(rows, [2]string{"工具版本", view.ToolVersion})
+	}
+	if view.ToolDigest != "" {
+		rows = append(rows, [2]string{"内容摘要", tool.ShortDigest(view.ToolDigest)})
+	}
 	b.WriteString(`<div class="tk-card tk-meta"><dl>`)
 	for _, r := range rows {
 		b.WriteString(`<dt>` + esc(r[0]) + `</dt><dd>` + esc(r[1]) + `</dd>`)
@@ -197,6 +215,28 @@ func TaskPage(siteTitle string, view inspect.InstanceView, artifacts []inspect.A
 		}
 	}
 	b.WriteString(`</dl></div>`)
+
+	// Submission params (ADR-030): what this run was asked to do, from the
+	// platform record, redacted for display. "What ran with what params" is
+	// the reproducibility promise; it belongs on the page, not only in audit.
+	b.WriteString(`<h2>提交参数</h2>`)
+	if view.Params == nil {
+		b.WriteString(`<p class="muted">未记录（此实例提交于参数入记录之前）。重跑请回工具表单重新填写。</p>`)
+	} else if len(view.Params) == 0 {
+		b.WriteString(`<p class="muted">该提交没有参数。</p>`)
+	} else {
+		keys := make([]string, 0, len(view.Params))
+		for k := range view.Params {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		b.WriteString(`<div class="tk-card"><table class="tk-table"><thead><tr><th>参数</th><th>值</th></tr></thead><tbody>`)
+		for _, k := range keys {
+			fmt.Fprintf(&b, `<tr><td class="mono">%s</td><td class="mono">%s</td></tr>`, esc(k), esc(view.Params[k]))
+		}
+		b.WriteString(`</tbody></table></div>`)
+		b.WriteString(`<p class="muted tk-note">敏感值已脱敏（***）；重跑由服务端读原始记录，不使用本页显示值。</p>`)
+	}
 
 	// Artifacts: the point of running anything. A sandbox path the viewer can
 	// open gets a link; the rest still gets its path, because an agent or a
@@ -332,6 +372,21 @@ const taskLogScript = `
     }).catch(function (err) { alert('错误：' + (err.message || err)); });
   };
 
+  // Rerun (ADR-030): the server reads the recorded params and resubmits through
+  // the normal write path; on success go straight to the new instance.
+  window.tkRerun = function (id) {
+    if (!confirm('以相同参数重新提交一个任务？')) return;
+    fetch('/api/jobs/' + encodeURIComponent(id) + '/rerun', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' }, body: '{}'
+    }).then(function (r) {
+      return r.json().then(function (b) { return { ok: r.ok, body: b }; });
+    }).then(function (r) {
+      if (!r.ok) throw new Error(r.body && r.body.error ? r.body.error : '重跑失败');
+      location.href = '/tasks/' + encodeURIComponent(r.body.instanceId);
+    }).catch(function (err) { alert('错误：' + (err.message || err)); });
+  };
+
   if (!pre) return;
   // Without EventSource (or without an id) the server-rendered tail stands.
   if (!boot.id || !window.EventSource) {
@@ -403,6 +458,9 @@ const tasksCSS = `<style>
 .tk-actions a:hover { text-decoration: underline; }
 .tk-stop { padding: 5px 16px; border-radius: var(--r-pill); border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent); background: transparent; color: var(--danger); font-size: 12.5px; cursor: pointer; }
 .tk-stop:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.tk-rerun { padding: 5px 16px; border-radius: var(--r-pill); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); background: transparent; color: var(--accent); font-size: 12.5px; cursor: pointer; }
+.tk-rerun:hover { background: var(--accent-bg); }
+.tk-note { font-size: 12px; margin-top: 8px; }
 .tk-meta dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; padding: 14px 18px; font-size: 13px; }
 .tk-meta dt { color: var(--text-muted); }
 .tk-meta dd { margin: 0; font-family: var(--mono); font-size: 12.5px; word-break: break-all; }

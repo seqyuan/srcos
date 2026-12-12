@@ -49,7 +49,7 @@
     var groups = groupServices(state.services);
     var keys = Object.keys(groups);
     if (keys.length === 0) {
-      root.innerHTML = '<p class="empty">暂无服务。点击顶部 + 添加转发。</p>';
+      root.innerHTML = '<p class="empty">暂无手工转发。去 <a href="/tools">工具目录</a> 跑第一个任务，或点顶部 + 添加转发。</p>';
       return;
     }
     var html = [];

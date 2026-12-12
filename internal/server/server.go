@@ -334,10 +334,10 @@ func NewWithOptions(state *config.StateConfig, configDir string, opts Options) *
 		Runner:        opts.Supervisor,
 		FlowsDir:      flowsDir,
 		Audit:         auditRec,
-		RenderToolForm: func(username string, t *tool.Tool, sts []storage.Storage) string {
+		RenderToolForm: func(username string, t *tool.Tool, sts []storage.Storage, limit grant.Quota, usage grant.Usage, usageKnown bool) string {
 			// This fallback renderer has no instance handle; the lifecycle panel
 			// simply reports "not running" (the server page passes the real one).
-			return web.ToolFormPage(siteTitle, username, t, sts, nil)
+			return web.ToolFormPage(siteTitle, username, t, sts, nil, web.QuotaView{Limit: limit, Usage: usage, UsageKnown: usageKnown})
 		},
 	}
 

@@ -967,5 +967,70 @@ step 25 "job list --user/--tool 真的过滤"
   || fail "--tool 没有生效"
 pass "job list 按 user/tool 过滤，空结果给出明确提示"
 
+# ── 26. 提交事实入记录 + 同参数重跑（ADR-030）──────────────────
+step 26 "提交事实入记录 + 同参数重跑（ADR-030）"
+STATUS_JSON="$(curl -fsS -b "$CJ" "$BASE/api/jobs/$INSTANCE")" \
+  || fail "status endpoint failed for submission facts"
+printf '%s' "$STATUS_JSON" | grep -q '"params":{"ticks":"3"}' \
+  || fail "status JSON lacks the recorded params: $STATUS_JSON"
+printf '%s' "$STATUS_JSON" | grep -q '"toolVersion":"0.0.1"' \
+  || fail "status JSON lacks the recorded tool version: $STATUS_JSON"
+curl -fsS -b "$CJ" "$BASE/tasks/$INSTANCE" | grep -q '同参数重跑' \
+  || fail "detail page has no rerun button for a finished interface task"
+curl -fsS -b "$CJ" "$BASE/tasks/$INSTANCE" | grep -q '提交参数' \
+  || fail "detail page has no params section"
+pass "详情与 API 都展示记录的参数/版本"
+
+RESP="$(curl -s -w '\n%{http_code}' -b "$CJ" -X POST "$BASE/api/jobs/$INSTANCE/rerun" \
+  -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{}')"
+code="$(printf '%s' "$RESP" | tail -1)"
+[ "$code" = "201" ] || fail "rerun = $code: $(printf '%s' "$RESP" | head -1)"
+RINST="$(printf '%s' "$RESP" | head -1 | grep -o '"instanceId":"[^"]*"' | head -1 | cut -d'"' -f4)"
+[ -n "$RINST" ] && [ "$RINST" != "$INSTANCE" ] || fail "rerun did not create a new instance"
+for _ in $(seq 1 $((TIMEOUT * 2))); do
+  if grep -q '^state: succeeded' "$DATA/instances/$RINST.yaml" 2>/dev/null; then break; fi
+  if grep -qE '^state: (failed|stopped)' "$DATA/instances/$RINST.yaml" 2>/dev/null; then
+    fail "rerun ended as $(grep '^state:' "$DATA/instances/$RINST.yaml")"
+  fi
+  sleep 0.5
+done
+grep -q '^state: succeeded' "$DATA/instances/$RINST.yaml" 2>/dev/null || fail "rerun did not succeed"
+grep -q 'params:' "$DATA/instances/$RINST.yaml" || fail "rerun record lacks params"
+grep -rq '"rerun_of"' "$AUDDIR" 2>/dev/null || fail "rerun not linked in audit (rerun_of)"
+pass "重跑产生新实例并成功，审计带 rerun_of（$RINST）"
+
+# A script submission's work.sh is tool-writable: rerun must refuse it.
+RESP="$(curl -s -w '\n%{http_code}' -b "$CJ" -X POST "$BASE/api/jobs/$SINST/rerun" \
+  -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{}')"
+code="$(printf '%s' "$RESP" | tail -1)"
+[ "$code" = "400" ] || fail "script-job rerun = $code, want 400"
+printf '%s' "$RESP" | head -1 | grep -q 'script' || fail "script refusal must say why"
+pass "脚本作业拒绝重跑（work.sh 工具可写）"
+
+# ── 27. 首页聚合（P0-2）───────────────────────────────────
+step 27 "首页聚合：最近任务 + 工具入口"
+# The home page reads the scan-tick snapshot (10s tick, 30s TTL), so a just-
+# finished instance can lag by one tick by design. Poll instead of demanding
+# read-your-writes from a cached surface.
+HOME_HTML=""
+for _ in $(seq 1 30); do
+  HOME_HTML="$(curl -fsS -b "$CJ" "$BASE/")" || fail "dashboard fetch failed"
+  if printf '%s' "$HOME_HTML" | grep -q "/tasks/$RINST" && printf '%s' "$HOME_HTML" | grep -q 'pf-chip'; then break; fi
+  sleep 0.5
+done
+printf '%s' "$HOME_HTML" | grep -q '最近任务' || fail "dashboard has no recent-tasks block"
+printf '%s' "$HOME_HTML" | grep -q "/tasks/$RINST" || fail "recent tasks miss the rerun instance (even after a tick)"
+printf '%s' "$HOME_HTML" | grep -q 'pf-chip' || fail "dashboard has no tool quick links"
+printf '%s' "$HOME_HTML" | grep -q '工具目录' || fail "empty/CTA guidance must point at the tool catalogue"
+pass "首页展示最近任务与工具入口（快照最终一致，≤一个 tick）"
+
+# ── 28. 表单配额可见 + 高级选项（P0-3）──────────────────────
+step 28 "表单配额可见 + 资源高级选项"
+FORM_HTML="$(curl -fsS -b "$CJ" "$BASE/tools/$TOOL")" || fail "tool form fetch failed"
+printf '%s' "$FORM_HTML" | grep -q '当前占用 / 配额' || fail "form has no quota line"
+printf '%s' "$FORM_HTML" | grep -q '核' || fail "quota line lacks the CPU dimension"
+printf '%s' "$FORM_HTML" | grep -q '高级选项' || fail "resources are not under an advanced section"
+pass "表单显示配额/占用，资源收进高级选项"
+
 echo
-printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor → svc reconcile 退出码 → job list 过滤\n'
+printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor → svc reconcile 退出码 → job list 过滤 → 提交事实/重跑 → 首页聚合 → 表单配额\n'

@@ -35,8 +35,11 @@ type GrantChecker interface {
 }
 
 // RenderToolForm renders the generated fallback form for a tool. It is injected
-// from the server so this package does not depend on the web layer.
-type RenderToolForm func(username string, t *tool.Tool, storages []storage.Storage) string
+// from the server so this package does not depend on the web layer. The quota
+// arguments are the caller's ceiling and current consumption (read under the
+// admission lock); usageKnown=false means the read failed and only the limit
+// should be shown.
+type RenderToolForm func(username string, t *tool.Tool, storages []storage.Storage, limit grant.Quota, usage grant.Usage, usageKnown bool) string
 
 // Options carries the seams the API needs beyond the user registry.
 //
@@ -296,15 +299,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) bool {
 			h.handleJobStatus(w, r, username, id)
 		}
 
-	// Cancelling is a write: it needs the submit scope and the tool allowlist,
-	// which handleCancelInstance checks.
+	// Cancelling and rerunning are writes: they need the submit scope and the
+	// tool allowlist, which execute checks.
 	case strings.HasPrefix(path, "/api/jobs/") && r.Method == "POST":
-		id, ok := jobCancelID(path)
-		if !ok {
-			writeJSON(w, 404, map[string]string{"error": "not found"})
+		if id, ok := jobCancelID(path); ok {
+			h.handleCancelInstance(w, r, ident, id)
 			return true
 		}
-		h.handleCancelInstance(w, r, ident, id)
+		if id, ok := jobRerunID(path); ok {
+			h.handleRerunInstance(w, r, ident, id)
+			return true
+		}
+		writeJSON(w, 404, map[string]string{"error": "not found"})
+		return true
 
 	// Credential management (ADR-019's self-service half). Session only: a
 	// program must not be able to mint or revoke credentials.

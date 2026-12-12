@@ -17,7 +17,7 @@ func TestServiceToolPageOffersLifecycle(t *testing.T) {
 		ID: "alice-web-svc", Tool: "web", Kind: "service",
 		State: "running", RoutePath: "/proxy/alice/web",
 	}
-	html := ToolFormPage("srcos", "alice", svc, nil, inst)
+	html := ToolFormPage("srcos", "alice", svc, nil, inst, QuotaView{})
 
 	for _, want := range []string{
 		"启动服务",                  // the form's action label
@@ -36,7 +36,7 @@ func TestServiceToolPageOffersLifecycle(t *testing.T) {
 // With no live instance the page says so and offers no stop button.
 func TestServiceToolPageWithoutInstance(t *testing.T) {
 	svc := &tool.Tool{ID: "web", Name: "Web", Kind: tool.KindService, Version: "1.0.0"}
-	html := ToolFormPage("srcos", "alice", svc, nil, nil)
+	html := ToolFormPage("srcos", "alice", svc, nil, nil, QuotaView{})
 	if !strings.Contains(html, "未运行") {
 		t.Error("a service with no instance must say so")
 	}
@@ -48,7 +48,7 @@ func TestServiceToolPageWithoutInstance(t *testing.T) {
 // A task has no lifecycle: its page stays a submission form.
 func TestTaskToolPageHasNoLifecycle(t *testing.T) {
 	task := &tool.Tool{ID: "demo", Name: "Demo", Kind: tool.KindTask, Version: "1.0.0"}
-	html := ToolFormPage("srcos", "alice", task, nil, nil)
+	html := ToolFormPage("srcos", "alice", task, nil, nil, QuotaView{})
 	if strings.Contains(html, "svcStop(") || strings.Contains(html, "启动服务") {
 		t.Error("a task page must not offer service lifecycle controls")
 	}
@@ -86,7 +86,7 @@ func TestRawFileInputFallsBackToText(t *testing.T) {
 		Resources: tool.Resources{CPU: 1, Memory: "1Gi", Walltime: "0:10:00"},
 		Interface: tool.Interface{Inputs: []tool.Input{{Name: "f", Type: tool.TypeFile}}},
 	}
-	page := ToolFormPage("srcos", "alice", tl, nil, nil)
+	page := ToolFormPage("srcos", "alice", tl, nil, nil, QuotaView{})
 	if !strings.Contains(page, `<input type="text" name="f"`) {
 		t.Fatalf("a raw file input should be a text field:\n%s", page)
 	}

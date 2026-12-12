@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -23,6 +24,7 @@ import (
 	"github.com/seqyuan/srcos/internal/inspect"
 	"github.com/seqyuan/srcos/internal/mcp"
 	"github.com/seqyuan/srcos/internal/resource"
+	"github.com/seqyuan/srcos/internal/runtime"
 	"github.com/seqyuan/srcos/internal/storage"
 	"github.com/seqyuan/srcos/internal/tool"
 	"github.com/seqyuan/srcos/internal/web"
@@ -57,7 +59,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		if policy, ok := s.grants.(*grant.Policy); ok {
 			admin = policy.IsAdmin(session.UserID)
 		}
-		sendHTML(w, 200, web.DashboardPage(s.siteTitle, session.UserID, services, writable, twoFAEnabled, admin))
+		sendHTML(w, 200, web.DashboardPage(s.siteTitle, session.UserID, services, writable, twoFAEnabled, admin, s.dashboardPlatform(session.UserID)))
 	} else {
 		sendHTML(w, 200, web.LoginPage(s.siteTitle, "", ""))
 	}
@@ -342,6 +344,48 @@ func (s *Server) handleRequestsPage(w http.ResponseWriter, r *http.Request) {
 	sendHTML(w, 200, web.RequestsPage(s.siteTitle, username, reqs))
 }
 
+// dashboardPlatform aggregates the home page's platform blocks (UI review
+// P0-2). Instance data comes from the scan-tick snapshot, not a per-request
+// full record scan (inspect.Instances lists everything; at ten thousand
+// records that is about a second per page view). Tools come from the same
+// visibility rule as /tools, so the home page cannot offer what the catalogue
+// would refuse.
+func (s *Server) dashboardPlatform(username string) web.DashboardPlatform {
+	var p web.DashboardPlatform
+	if s.instances != nil {
+		if insts, _, err := s.instances.get(instanceSnapshotTTL); err == nil {
+			var tasks []*runtime.Instance
+			for _, i := range insts {
+				if i.User != username {
+					continue
+				}
+				switch {
+				case i.Kind == string(tool.KindService) && !i.State.Terminal():
+					p.Services = append(p.Services, inspect.View(i))
+				case i.Kind == string(tool.KindTask):
+					tasks = append(tasks, i)
+				}
+			}
+			sort.Slice(tasks, func(a, b int) bool { return tasks[a].StartedAt.After(tasks[b].StartedAt) })
+			if len(tasks) > 5 {
+				tasks = tasks[:5]
+			}
+			for _, i := range tasks {
+				p.Recent = append(p.Recent, inspect.View(i))
+			}
+		}
+	}
+	if tools, err := s.visibleTools(username); err == nil {
+		for _, t := range tools {
+			p.Tools = append(p.Tools, web.DashboardTool{ID: t.ID, Name: t.Name, Kind: string(t.Kind)})
+			if len(p.Tools) >= 8 {
+				break
+			}
+		}
+	}
+	return p
+}
+
 // handleToolFormPage renders a tool's generated form.
 func (s *Server) handleToolFormPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -376,7 +420,15 @@ func (s *Server) handleToolFormPage(w http.ResponseWriter, r *http.Request) {
 				inst = &views[0]
 			}
 		}
-		sendHTML(w, 200, web.ToolFormPage(s.siteTitle, username, t, s.storagesForTool(t), inst))
+		// Quota visibility (P0-3): the limit from the policy, the consumption
+		// from the admission controller's own read (same lock, same reservations).
+		quota := web.QuotaView{Limit: s.grants.QuotaFor(username, t.ID)}
+		if ex := s.apiHandler.Executor(); ex != nil {
+			if u, uerr := ex.UsageFor(username, t.ID); uerr == nil {
+				quota.Usage, quota.UsageKnown = u, true
+			}
+		}
+		sendHTML(w, 200, web.ToolFormPage(s.siteTitle, username, t, s.storagesForTool(t), inst, quota))
 		return
 	}
 	sendHTML(w, 404, web.NotFoundPage(s.siteTitle))

@@ -23,6 +23,9 @@ type jobLinks struct {
 	Logs      string `json:"logs"`
 	Artifacts string `json:"artifacts"`
 	Cancel    string `json:"cancel"`
+	// Rerun is offered for tasks (ADR-030); the endpoint itself refuses the
+	// cases where a rerun would lie (non-terminal, flow node, script job).
+	Rerun string `json:"rerun,omitempty"`
 }
 
 // jobStatus is the status answer. InstanceView is embedded so its fields stay
@@ -39,13 +42,17 @@ func (h *Handler) handleJobStatus(w http.ResponseWriter, r *http.Request, userna
 		writeInstanceLookupError(w, err, candidates)
 		return
 	}
+	links := jobLinks{
+		Logs:      "/api/jobs/" + view.ID + "/logs",
+		Artifacts: "/api/jobs/" + view.ID + "/artifacts",
+		Cancel:    "/api/jobs/" + view.ID + "/cancel",
+	}
+	if view.Kind == "task" {
+		links.Rerun = "/api/jobs/" + view.ID + "/rerun"
+	}
 	writeJSON(w, 200, jobStatus{
 		InstanceView: *view,
-		Links: jobLinks{
-			Logs:      "/api/jobs/" + view.ID + "/logs",
-			Artifacts: "/api/jobs/" + view.ID + "/artifacts",
-			Cancel:    "/api/jobs/" + view.ID + "/cancel",
-		},
+		Links:        links,
 	})
 }
 

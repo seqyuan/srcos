@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased — UI 评审 P0：让执行的事实可见
+
+- **提交事实入实例记录（ADR-030）**：`params` / `tool_version` / `requested_walltime` /
+  `script_submission` 在提交/启动时由平台写进 `data/instances/`（沙箱不挂载）；
+  任务详情与 `GET /api/jobs/<id>` 展示参数（经 `audit.Redact` 脱敏）与工具版本/摘要。
+  旧记录显示「未记录」。不再拿工具可写的 `job.json` 当展示依据。
+- **同参数重跑**：`POST /api/jobs/<id>/rerun`（`execute.Rerun` → `Submit`，同一套
+  Grant/配额/校验，新幂等键，审计带 `rerun_of`）；拒绝非终态、流程节点、脚本作业、
+  无记录参数四类；详情页按钮仅对可重跑实例出现。状态 JSON 的 `links` 增加 `rerun`。
+- **首页聚合**：仪表盘新增「平台实例」（打开/停止）、「最近任务」、「工具」快捷入口，
+  读扫描 tick 快照（不全量扫描）；与手工转发卡片分区共存（拖拽网格不变）；
+  空态主 CTA 改为「去工具目录」。
+- **配额可见 + 表单分层**：生成表单显示「当前占用 / 配额」（核/内存/实例三维，
+  `execute.UsageFor` 与准入同锁同预留集）；资源项收进 `<details>` 高级选项，
+  收起时回显已改值。
+- 验证：新增 execute/web 单测与 e2e 26–28 步（提交事实/重跑/首页聚合/表单配额），
+  bwrap 与降级沙箱均通过。
+
 ## v0.3.0 — 2026-12-11
 
 安全与可靠性评审修复 + 使用逻辑评审：让等待可解释，让 CLI 自描述。

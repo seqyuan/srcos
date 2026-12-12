@@ -141,15 +141,23 @@ GET /api/jobs/<instanceId>
   "endedAt": "2026-10-25T10:00:42Z",
   "outputs": ["/workspace/out"],
   "tags": {"sample": "S001"},
+  "params": {"sample_id": "S001", "copies": "3"},
+  "toolVersion": "0.1.0",
+  "toolDigest": "4a8f71892280…",
   "links": {
     "logs": "/api/jobs/<id>/logs",
     "artifacts": "/api/jobs/<id>/artifacts",
-    "cancel": "/api/jobs/<id>/cancel"
+    "cancel": "/api/jobs/<id>/cancel",
+    "rerun": "/api/jobs/<id>/rerun"
   }
 }
 ```
 
 **状态以这个端点为准。** 不要从日志内容、`state` SSE 事件或文件存在与否推断终态。
+
+`params` / `toolVersion` / `toolDigest` 是**提交时刻**由平台写进实例记录的事实（ADR-030），
+不是从工具可写的 `job.json` 读的：`params` 经脱敏（敏感值为 `***`），旧记录可能缺失
+（页面显示「未记录」）。`links.rerun` 只对 task 出现；能否重跑由端点判定（见 §3.2）。
 
 ### 3.1 task 状态机
 
@@ -170,6 +178,20 @@ pending ──▶ running ──▶ succeeded   (退出码 0)
 
 失败原因在 `error`，进程退出码在 `exitCode`。工具非零退出是 **`state: failed`（HTTP 仍是 200）**，
 不是 HTTP 错误。`blockedReason` 与 `error` 不同：它不是终态判决，只是「为什么还在等」。
+
+### 3.2 同参数重跑（ADR-030）
+
+```
+POST /api/jobs/<id>/rerun        # 与提交同样的认证：session 或 submit scope token
+```
+
+`201` + 与提交相同的 `SubmitResult`（新 `jobId` / `instanceId`）。服务端从**实例记录**
+还原 params/outputs/resources，经 `execute.Submit` 重新走 Grant × 配额 × 校验；审计行带
+`rerun_of=<旧实例 id>`。页面显示的脱敏值（`***`）永远不会被用作重跑输入。
+
+**四类拒绝（400）**：非终态实例；流程节点作业（`tags.run`，重试走 `flow resume`）；
+脚本作业（`job submit <script>`，其 work.sh 工具可写）；旧记录无 params（回表单重填）。
+工具自己的 UI 可以直接用这个端点做「再跑一次」按钮，不必自己保存参数。
 
 ---
 

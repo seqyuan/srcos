@@ -374,6 +374,7 @@ func (r *Runner) RunTaskWithStarted(ctx context.Context, t *tool.Tool, loaded *j
 		Tags:       loaded.Job.Tags,
 		StartedAt:  time.Now().UTC(),
 	}
+	RecordSubmissionFacts(inst, t, loaded.Job)
 	fail := func(format string, a ...any) *Instance {
 		inst.State = StateFailed
 		inst.Error = fmt.Sprintf(format, a...)
@@ -996,7 +997,27 @@ func newServiceInstance(t *tool.Tool, prep *prepared, j *job.Job) *Instance {
 	if j != nil {
 		inst.Tags = j.Tags
 	}
+	RecordSubmissionFacts(inst, t, j)
 	return inst
+}
+
+// RecordSubmissionFacts copies the submission's identity into the record at
+// submit/start time (ADR-030): the params, the tool's version label as it was
+// then, the effective walltime, and whether this was a script submission.
+// The record is platform-owned (not mounted into the sandbox), so display and
+// rerun read it instead of the tool-writable job.json.
+func RecordSubmissionFacts(inst *Instance, t *tool.Tool, j *job.Job) {
+	if t != nil {
+		inst.ToolVersion = t.Version
+	}
+	if j == nil {
+		return
+	}
+	inst.Params = j.Params
+	inst.ScriptSubmission = len(j.Command) > 0
+	if t != nil {
+		inst.RequestedWalltime = job.EffectiveResources(j, t).Walltime
+	}
 }
 
 // startExternal forwards to a backend that already runs (design §3).

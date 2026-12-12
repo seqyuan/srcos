@@ -23,6 +23,8 @@ package execute
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -168,6 +170,10 @@ type SubmitRequest struct {
 	// starting a second run. It is namespaced by (user, tool), and a *different*
 	// attempt needs a different key — the key means "this exact request".
 	IdempotencyKey string `json:"idempotencyKey,omitempty"`
+	// RerunOf, when set, is the instance this submission repeats (ADR-030).
+	// It is an audit fact only: it never relaxes validation, and the params
+	// come from the caller (the rerun path reads them from the platform record).
+	RerunOf string `json:"-"`
 }
 
 // SubmitResult is what a caller gets back. The instance is queued at this
@@ -205,7 +211,11 @@ func (c *Controller) Submit(ident agenttoken.Identity, req SubmitRequest) (res *
 			ev.Params["idempotent_replay"] = "true"
 		}
 		if res != nil {
-			ev = ev.WithRefs(map[string]string{"job": res.JobID, "instance": res.InstanceID})
+			refs := map[string]string{"job": res.JobID, "instance": res.InstanceID}
+			if req.RerunOf != "" {
+				refs["rerun_of"] = req.RerunOf
+			}
+			ev = ev.WithRefs(refs)
 		}
 		c.recordAudit(ev, err)
 	}()
@@ -338,6 +348,7 @@ func (c *Controller) writePending(user string, t *tool.Tool, loaded *job.Loaded,
 		Tags:      loaded.Job.Tags,
 		StartedAt: now,
 	}
+	runtime.RecordSubmissionFacts(inst, t, loaded.Job)
 	path := runtime.InstancePath(c.opts.ConfigDir, instanceID)
 	_, _, err := runtime.UpdateInstance(path, func(cur *runtime.Instance) error {
 		if cur.State != "" && cur.State != runtime.StatePending {
@@ -414,6 +425,83 @@ func (c *Controller) Cancel(ctx context.Context, ident agenttoken.Identity, need
 	}
 	auditLine(ident, "cancel", fmt.Sprintf("instance=%s tool=%s", inst.ID, inst.Tool))
 	return &CancelResult{InstanceID: inst.ID, State: string(inst.State)}, nil
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// rerun a finished task
+// ─────────────────────────────────────────────────────────────────────────
+
+// Rerun resubmits a finished task with its recorded submission facts (ADR-030).
+//
+// It is not a second execution path: it rebuilds a SubmitRequest from the
+// platform-owned instance record and calls Submit, so Grant, submit scope,
+// quota and job.Validate all apply exactly as to a fresh submission. The
+// params come from the record (raw, server-side) — never from the redacted
+// view a page displays, and never from the tool-writable job.json.
+//
+// Three refusals keep the semantics honest:
+//   - a non-terminal instance is still running; cancelling or waiting is the
+//     answer, not a second copy;
+//   - a flow node belongs to its flow scheduler (Tags["run"]); repeating it
+//     outside the DAG would break resume/retry bookkeeping — use flow resume;
+//   - a script submission's work.sh lives in the tool-writable workspace, so
+//     a rerun would execute a possibly-modified script.
+func (c *Controller) Rerun(ident agenttoken.Identity, needle string) (*SubmitResult, error) {
+	needle = strings.TrimSpace(needle)
+	if needle == "" {
+		return nil, fmt.Errorf("%w: an instance id is required", ErrBadRequest)
+	}
+	// User-scoped lookup: another user's instance is "not found", never
+	// "forbidden" (the read side's rule, same as Cancel).
+	view, others, err := c.reader.Instance(ident.User, needle)
+	if err != nil {
+		if len(others) > 0 {
+			return nil, fmt.Errorf("%w: %v (candidates: %s)", ErrBadRequest, err, strings.Join(others, ", "))
+		}
+		return nil, translate(err)
+	}
+	inst, err := runtime.LoadInstance(runtime.InstancePath(c.opts.ConfigDir, view.ID))
+	if err != nil {
+		return nil, fmt.Errorf("%w: instance %s", ErrNotFound, view.ID)
+	}
+	if inst.Kind != string(tool.KindTask) {
+		return nil, fmt.Errorf("%w: instance %s is a %s; services are restarted from their tool page", ErrBadRequest, inst.ID, inst.Kind)
+	}
+	if !inst.State.Terminal() {
+		return nil, fmt.Errorf("%w: instance %s is %s; only finished tasks can be rerun", ErrBadRequest, inst.ID, inst.State)
+	}
+	if inst.Tags["run"] != "" {
+		return nil, fmt.Errorf("%w: instance %s is a flow node; retry it with flow resume so the DAG stays consistent", ErrBadRequest, inst.ID)
+	}
+	if inst.ScriptSubmission {
+		return nil, fmt.Errorf("%w: instance %s was submitted with a script; its work.sh is tool-writable, so resubmit it explicitly", ErrBadRequest, inst.ID)
+	}
+	if inst.Params == nil {
+		return nil, fmt.Errorf("%w: instance %s has no recorded params (submitted before ADR-030); resubmit via the tool form", ErrBadRequest, inst.ID)
+	}
+
+	req := SubmitRequest{
+		Tool:    inst.Tool,
+		Name:    inst.JobName,
+		Params:  inst.Params,
+		Outputs: inst.Outputs,
+		Tags:    inst.Tags,
+		RerunOf: inst.ID,
+	}
+	// Restore the resources the run actually asked for (they were validated
+	// against the tool and the grant then; Submit re-validates them now).
+	if inst.RequestedCPU > 0 || inst.RequestedMemory != "" || inst.RequestedWalltime != "" {
+		req.Resources = &tool.Resources{CPU: inst.RequestedCPU, Memory: inst.RequestedMemory, Walltime: inst.RequestedWalltime}
+	}
+	// A fresh key per call: two deliberate reruns are two runs. The key still
+	// protects a retried *request* (a double-clicked button resending the same
+	// body is not the case here — each POST is a new attempt by design).
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return nil, fmt.Errorf("rerun key: %w", err)
+	}
+	req.IdempotencyKey = "rerun-" + hex.EncodeToString(b[:])
+	return c.Submit(ident, req)
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -791,6 +879,14 @@ func (c *Controller) usageFor(user, toolID string) (grant.Usage, error) {
 	c.quotaMu.Lock()
 	defer c.quotaMu.Unlock()
 	return c.usageForLocked(user, toolID)
+}
+
+// UsageFor is the exported read of the same consumption admission uses: same
+// lock, same reservation set (UI review P0-3). A page showing quota must not
+// compute its own numbers, or they would disagree with the decision that
+// admits or refuses a run.
+func (c *Controller) UsageFor(user, toolID string) (grant.Usage, error) {
+	return c.usageFor(user, toolID)
 }
 
 func (c *Controller) usageForLocked(user, toolID string) (grant.Usage, error) {

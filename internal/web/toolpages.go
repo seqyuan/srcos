@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/seqyuan/srcos/internal/grant"
 	"github.com/seqyuan/srcos/internal/inspect"
 	"github.com/seqyuan/srcos/internal/storage"
 	"github.com/seqyuan/srcos/internal/tool"
@@ -103,13 +104,58 @@ function reqAsk(tool) {
 }
 </script>`
 
+// QuotaView is the caller's aggregate ceiling and current consumption for one
+// tool (UI review P0-3). Usage must come from the same lock and reservation
+// set admission uses (execute.UsageFor), or the page's numbers would disagree
+// with the decision that admits or refuses a run. UsageKnown=false means the
+// read failed: show the limit, never a fabricated zero.
+type QuotaView struct {
+	Limit      grant.Quota
+	Usage      grant.Usage
+	UsageKnown bool
+}
+
+// quotaLine renders the ceiling/usage sentence. "当前占用" not "已用": pending
+// submissions do not consume quota (State.ConsumesResources), and the wording
+// must match the semantics.
+func quotaLine(q QuotaView) string {
+	if q.Limit.IsZero() {
+		return `<p class="muted quota-line">配额：无限制（未对此工具设置聚合配额）。</p>`
+	}
+	var parts []string
+	add := func(label, used, limit string) {
+		if q.UsageKnown {
+			parts = append(parts, fmt.Sprintf("%s %s/%s", label, used, limit))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s 上限 %s", label, limit))
+		}
+	}
+	if q.Limit.MaxCPU > 0 {
+		add("CPU", fmt.Sprintf("%d", q.Usage.CPU), fmt.Sprintf("%d 核", q.Limit.MaxCPU))
+	}
+	if q.Limit.MaxMemory != "" {
+		add("内存", humanBytes(int64(q.Usage.Memory)), q.Limit.MaxMemory)
+	}
+	if q.Limit.MaxInstances > 0 {
+		add("实例", fmt.Sprintf("%d", q.Usage.Instances), fmt.Sprintf("%d", q.Limit.MaxInstances))
+	}
+	if len(parts) == 0 {
+		return `<p class="muted quota-line">配额：无限制。</p>`
+	}
+	note := ""
+	if !q.UsageKnown {
+		note = "（当前占用读取失败）"
+	}
+	return fmt.Sprintf(`<p class="muted quota-line">当前占用 / 配额：%s%s</p>`, esc(strings.Join(parts, " · ")), note)
+}
+
 // ToolFormPage renders a form for one tool, built entirely from its interface.
 //
 // For a `kind: service` tool the page is also its lifecycle surface: the same
 // form starts (or replaces) the instance, and a live instance gets an "open"
 // link and a stop button. `inst` is the caller's current instance of this tool,
 // or nil when there is none (and nil for a task, which has no lifecycle).
-func ToolFormPage(siteTitle, username string, t *tool.Tool, storages []storage.Storage, inst *inspect.InstanceView) string {
+func ToolFormPage(siteTitle, username string, t *tool.Tool, storages []storage.Storage, inst *inspect.InstanceView, quota QuotaView) string {
 	var b strings.Builder
 	b.WriteString(toolFormCSS)
 	b.WriteString(`<main class="wrap">`)
@@ -118,6 +164,7 @@ func ToolFormPage(siteTitle, username string, t *tool.Tool, storages []storage.S
 	if t.Description != "" {
 		fmt.Fprintf(&b, `<p class="muted">%s</p>`, esc(t.Description))
 	}
+	b.WriteString(quotaLine(quota))
 
 	service := t.Kind == tool.KindService
 	if service {
@@ -140,12 +187,15 @@ func ToolFormPage(siteTitle, username string, t *tool.Tool, storages []storage.S
 
 	// Resources are exposed too, because a tool's declared ceiling is only a
 	// ceiling: the user may lower it (tool-spec §3) and may need to when a
-	// cluster is busy.
-	fmt.Fprintf(&b, `<fieldset><legend>资源（可留空，用工具默认值 %d 核 / %s / %s）</legend>
+	// cluster is busy. They live under "advanced" (P0-3): the common case is
+	// the tool's defaults, and a collapsed <details> still works without JS.
+	// The summary echoes any value the user set, so a collapsed panel never
+	// hides their own edit.
+	fmt.Fprintf(&b, `<details class="adv"><summary>高级选项：资源（默认 %d 核 / %s / %s）<span class="adv-set" id="res-set"></span></summary>
   <label>CPU <input type="number" name="__cpu" min="1" max="%d" placeholder="%d"></label>
   <label>内存 <input type="text" name="__mem" placeholder="%s"></label>
   <label>时长 <input type="text" name="__time" placeholder="%s"></label>
-</fieldset>`,
+</details>`,
 		t.Resources.CPU, esc(t.Resources.Memory), esc(t.Resources.Walltime),
 		t.Resources.CPU, t.Resources.CPU, esc(t.Resources.Memory), esc(t.Resources.Walltime))
 
@@ -157,7 +207,26 @@ func ToolFormPage(siteTitle, username string, t *tool.Tool, storages []storage.S
 	fmt.Fprintf(&b, `<div class="actions"><button type="submit">%s</button></div></form>`, action)
 	b.WriteString(`<div id="result" class="muted"></div></main>`)
 
-	return PageShell(siteTitle, t.Name, b.String()+
+	// Echo edited resource values into the collapsed summary (progressive
+	// enhancement; without JS the panel is simply expanded by hand).
+	resEcho := `<script>
+(function () {
+  var d = document.querySelector('details.adv');
+  var s = document.getElementById('res-set');
+  if (!d || !s) return;
+  var cpu = d.querySelector('[name="__cpu"]'), mem = d.querySelector('[name="__mem"]'), wt = d.querySelector('[name="__time"]');
+  function upd() {
+    var p = [];
+    if (cpu && cpu.value) p.push(cpu.value + ' 核');
+    if (mem && mem.value) p.push(mem.value);
+    if (wt && wt.value) p.push(wt.value);
+    s.textContent = p.length ? '已改：' + p.join(' / ') : '';
+  }
+  [cpu, mem, wt].forEach(function (el) { if (el) el.addEventListener('input', upd); });
+})();
+</script>`
+
+	return PageShell(siteTitle, t.Name, b.String()+resEcho+
 		`<script src="/assets/srcos-path-picker.js"></script><script>`+toolFormScript+`</script>`)
 }
 
@@ -411,4 +480,11 @@ const toolFormCSS = `<style>
 .svc-dot.bad { background: var(--danger); }
 .svc-stop { margin-left: auto; padding: 4px 14px; border-radius: var(--r-pill); border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent); background: transparent; color: var(--danger); font-size: 12.5px; cursor: pointer; }
 .svc-stop:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.quota-line { font-size: 12.5px; margin: 8px 0 0; }
+details.adv { margin: 16px 0; border: 1px solid var(--border); border-radius: var(--r-card); background: var(--bg-panel); padding: 10px 16px; }
+details.adv summary { cursor: pointer; font-size: 13px; color: var(--text-muted); font-weight: 550; }
+details.adv[open] summary { margin-bottom: 8px; }
+details.adv label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--text-muted); }
+details.adv input { width: 100%; max-width: 320px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--r-thumb); background: var(--bg); color: var(--text); font-size: 14px; box-sizing: border-box; }
+.adv-set { color: var(--accent); font-weight: 600; margin-left: 8px; font-size: 12.5px; }
 </style>`

@@ -82,6 +82,18 @@ func (h *Handler) handleCancelInstance(w http.ResponseWriter, r *http.Request, i
 	writeJSON(w, 200, res)
 }
 
+// handleRerunInstance resubmits a finished task from its recorded submission
+// facts (ADR-030). The decision lives in execute.Rerun; this is the HTTP
+// spelling, identical to a fresh submission's answer (201 + SubmitResult).
+func (h *Handler) handleRerunInstance(w http.ResponseWriter, r *http.Request, ident agenttoken.Identity, id string) {
+	res, err := h.opts.Execute.Rerun(ident, id)
+	if err != nil {
+		writeJSON(w, ErrorStatus(err), map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
 // runFlowBody is the request shape for POST /api/flows/<id>/run.
 //
 // Samples travel as the CSV text rather than a file path: an agent has no
@@ -127,6 +139,16 @@ func jobCancelID(path string) (string, bool) {
 		return "", false
 	}
 	id, ok := strings.CutSuffix(rest, "/cancel")
+	return cleanID(id, ok)
+}
+
+// jobRerunID extracts the instance id from /api/jobs/<id>/rerun (ADR-030).
+func jobRerunID(path string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, "/api/jobs/")
+	if !ok {
+		return "", false
+	}
+	id, ok := strings.CutSuffix(rest, "/rerun")
 	return cleanID(id, ok)
 }
 

@@ -896,6 +896,28 @@ SRCOS 注册用户的运行时视图全部由 SRCOS 构造：
   放在扫描 tick（10s）上，用严格的 `UnitGone` 区分「systemd 正在重启（`activating`）」与「真正死亡」，
   只后者才结算；`external` 跳过（不是 SRCOS 的进程）。
 
+### ADR-030：提交事实进实例记录 —— 展示与重跑只信平台写的那份
+
+- **背景**：UI 评审（`docs/plans/2026-12-12-ui-review-and-borrowing-plan.md`）发现任务详情
+  不显示提交参数，而「用什么参数跑了什么」是可复现性的核心卖点。数据看似在 `job.json`，
+  但投递目录在**工具可写的工作区**（`/workspace/jobs`）：工具可以事后改写它，`prune`
+  会把它退休成 `job.json.pruned`，服务实例根本没有它。拿它做展示与重跑依据，等于
+  把「工具的说法」当「平台的事实」（与 claim 移出 workspace、flow JobID 校验是同一课）。
+- **决策**：提交/启动时把**提交事实**写进平台自有的实例记录（`data/instances/`，沙箱不挂载）：
+  `params`、`tool_version`（提交时刻的人类标签）、`requested_walltime`（补齐已有的
+  cpu/memory）、`script_submission`（脚本作业标记）。旧记录留空，页面显示「未记录」。
+- **展示脱敏、重跑读原始**：读模型（`inspect.InstanceView`）的 params 经 `audit.Redact`
+  脱敏；重跑由服务端读记录原始值，页面上的 `***` 永不回流成输入。
+- **重跑 = 一次普通提交**：`execute.Rerun` 从记录还原 params/outputs/resources，经
+  `execute.Submit` 重新走 Grant × submit scope × 配额 × `job.Validate`，带新幂等键；
+  审计行带 `rerun_of`。**三类拒绝**：非终态实例；流程节点作业（`Tags["run"]`，归流程
+  调度器，重试走 `flow resume`）；脚本作业（`work.sh` 在工具可写区，重跑会执行被改过的
+  脚本，语义不可信）。旧记录无 params 时拒绝并提示重新填表。
+- **版本措辞**：`tool_version` 是提交时刻的标签快照，不是版本控制（ADR-028 不变）；
+  不用当前 `tool.yaml` 的版本去标注历史运行。
+- **不做**：不把记录变成不可篡改存证（它仍是平台可写的运行态）；不做参数 diff/编辑重跑
+  （改参数回表单，那是新提交）。
+
 ---
 
 ## 6. 路线图

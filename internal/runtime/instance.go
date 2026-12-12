@@ -167,6 +167,18 @@ type Instance struct {
 	// tool's ceiling.
 	RequestedCPU    int    `yaml:"requested_cpu,omitempty"`
 	RequestedMemory string `yaml:"requested_memory,omitempty"`
+
+	// Submission facts (ADR-030), written by the platform at submit/start time.
+	// The drop-box job.json lives in the tool-writable workspace, so it is not a
+	// trustworthy source for display or rerun; these fields are. Old records
+	// leave them empty and the UI says "not recorded".
+	Params            map[string]any `yaml:"params,omitempty"`
+	ToolVersion       string         `yaml:"tool_version,omitempty"`
+	RequestedWalltime string         `yaml:"requested_walltime,omitempty"`
+	// ScriptSubmission marks a `job submit <script>` job: its work.sh lives in
+	// the tool-writable workspace, so a rerun would execute a possibly-modified
+	// script. Rerun refuses these (ADR-030).
+	ScriptSubmission bool `yaml:"script_submission,omitempty"`
 }
 
 // CPURequest is the instance's CPU request in cores.

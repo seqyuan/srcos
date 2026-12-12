@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/seqyuan/srcos/internal/execute"
+	"github.com/seqyuan/srcos/internal/grant"
 	"github.com/seqyuan/srcos/internal/inspect"
 	"github.com/seqyuan/srcos/internal/resource"
 	"github.com/seqyuan/srcos/internal/storage"
@@ -172,5 +173,16 @@ func (h *Handler) handleToolForm(w http.ResponseWriter, r *http.Request, usernam
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write([]byte(h.opts.RenderToolForm(username, t, h.storagesFor(t))))
+	var limit grant.Quota
+	if h.opts.Grants != nil {
+		limit = h.opts.Grants.QuotaFor(username, t.ID)
+	}
+	var usage grant.Usage
+	usageKnown := false
+	if h.opts.Execute != nil {
+		if u, uerr := h.opts.Execute.UsageFor(username, t.ID); uerr == nil {
+			usage, usageKnown = u, true
+		}
+	}
+	w.Write([]byte(h.opts.RenderToolForm(username, t, h.storagesFor(t), limit, usage, usageKnown)))
 }

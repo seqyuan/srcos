@@ -8,6 +8,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/seqyuan/srcos/internal/audit"
 	"github.com/seqyuan/srcos/internal/resource"
 	"github.com/seqyuan/srcos/internal/runtime"
 	"github.com/seqyuan/srcos/internal/safefs"
@@ -43,37 +44,54 @@ type InstanceView struct {
 	Error    string `json:"error,omitempty"`
 	// BlockedReason: why a pending submission waits (grant/quota). See
 	// runtime.Instance.BlockedReason.
-	BlockedReason string            `json:"blockedReason,omitempty"`
-	Endpoint      string            `json:"endpoint,omitempty"`
-	RoutePath     string            `json:"routePath,omitempty"`
-	Backend       string            `json:"backend"`
-	Sandbox       string            `json:"sandbox"`
-	Limiter       string            `json:"limiter,omitempty"`
-	Duration      string            `json:"duration,omitempty"`
-	StartedAt     string            `json:"startedAt,omitempty"`
-	EndedAt       string            `json:"endedAt,omitempty"`
-	Outputs       []string          `json:"outputs,omitempty"`
-	Tags          map[string]string `json:"tags,omitempty"`
+	BlockedReason string `json:"blockedReason,omitempty"`
+	// Submission facts (ADR-030) as recorded by the platform at submit time.
+	// Params is redacted for display (audit.Redact); a rerun reads the raw
+	// record server-side, never this view. Empty on records written before
+	// ADR-030 — the UI says "not recorded".
+	Params           map[string]string `json:"params,omitempty"`
+	ToolVersion      string            `json:"toolVersion,omitempty"`
+	ToolDigest       string            `json:"toolDigest,omitempty"`
+	ScriptSubmission bool              `json:"scriptSubmission,omitempty"`
+	Endpoint         string            `json:"endpoint,omitempty"`
+	RoutePath        string            `json:"routePath,omitempty"`
+	Backend          string            `json:"backend"`
+	Sandbox          string            `json:"sandbox"`
+	Limiter          string            `json:"limiter,omitempty"`
+	Duration         string            `json:"duration,omitempty"`
+	StartedAt        string            `json:"startedAt,omitempty"`
+	EndedAt          string            `json:"endedAt,omitempty"`
+	Outputs          []string          `json:"outputs,omitempty"`
+	Tags             map[string]string `json:"tags,omitempty"`
 }
+
+// View is the exported record→view conversion, for callers that already hold
+// records (the dashboard reads the scan-tick snapshot instead of rescanning)
+// and must show exactly what the API would show — including redaction.
+func View(i *runtime.Instance) InstanceView { return viewFromInstance(i) }
 
 func viewFromInstance(i *runtime.Instance) InstanceView {
 	v := InstanceView{
-		ID:            i.ID,
-		Tool:          i.Tool,
-		Kind:          i.Kind,
-		Name:          i.JobName,
-		State:         string(i.State),
-		ExitCode:      i.ExitCode,
-		Error:         i.Error,
-		BlockedReason: i.BlockedReason,
-		Endpoint:      i.Endpoint,
-		RoutePath:     i.RoutePath,
-		Backend:       i.Backend,
-		Sandbox:       i.Sandbox,
-		Limiter:       i.Limiter,
-		Duration:      i.Duration,
-		Outputs:       i.Outputs,
-		Tags:          i.Tags,
+		ID:               i.ID,
+		Tool:             i.Tool,
+		Kind:             i.Kind,
+		Name:             i.JobName,
+		State:            string(i.State),
+		ExitCode:         i.ExitCode,
+		Error:            i.Error,
+		BlockedReason:    i.BlockedReason,
+		Params:           audit.Redact(i.Params),
+		ToolVersion:      i.ToolVersion,
+		ToolDigest:       i.ToolDigest,
+		ScriptSubmission: i.ScriptSubmission,
+		Endpoint:         i.Endpoint,
+		RoutePath:        i.RoutePath,
+		Backend:          i.Backend,
+		Sandbox:          i.Sandbox,
+		Limiter:          i.Limiter,
+		Duration:         i.Duration,
+		Outputs:          i.Outputs,
+		Tags:             i.Tags,
 	}
 	if !i.StartedAt.IsZero() {
 		v.StartedAt = i.StartedAt.Format(time.RFC3339)
