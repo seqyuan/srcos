@@ -440,8 +440,11 @@ func writeTools() []tool {
 			name:  "srcos_start_service",
 			title: "Start a service",
 			description: "Instantiate a kind=service tool (a long-running web app: Shiny, Jupyter, a dashboard). " +
-				"A service is one live instance per (user, tool), so starting one that is already running replaces " +
-				"it. Returns instanceId, state and routePath once the healthcheck passes (a first start can take a " +
+				"A service is one live instance per (user, tool). Starting with parameters identical to the running " +
+				"instance is a no-op (it is returned untouched, noOp=true); starting with different parameters is a " +
+				"409 conflict unless you pass replace=true, which stops the old instance and starts a new one. " +
+				"To restart the running instance with its own recorded parameters, use srcos_restart_service. " +
+				"Returns instanceId, state and routePath once the healthcheck passes (a first start can take a " +
 				"minute). Requires an agent token with the submit scope, and (when the token carries a submit " +
 				"allowlist) this tool must be in it.",
 			write: true,
@@ -451,6 +454,7 @@ func writeTools() []tool {
 				"name":      stringProp("Optional display name for the instance"),
 				"tags":      objectProp("Optional: key/value tags recorded with the instance"),
 				"resources": objectProp("Optional: lower the tool's resource ceiling (cpu / memory)"),
+				"replace":   boolProp("Optional: replace a live instance even when the parameters differ (default false)"),
 			}, []string{"tool"}),
 			call: func(ctx context.Context, e env, args map[string]any) (any, error) {
 				toolID, err := requireString(args, "tool")
@@ -463,7 +467,28 @@ func writeTools() []tool {
 					Params:    optObject(args, "params"),
 					Tags:      optStringMap(args, "tags"),
 					Resources: optResources(args, "resources"),
+					Replace:   optBool(args, "replace"),
 				})
+			},
+		},
+		{
+			name:  "srcos_restart_service",
+			title: "Restart a service",
+			description: "Restart a kind=service tool's instance from its recorded submission (the parameters and " +
+				"resources it was last started with). This is an explicit request for a new process, so it replaces " +
+				"the running instance even when the parameters are unchanged; a stopped instance is started again " +
+				"with the same parameters. Fails if there is no instance record (start it first). Requires the " +
+				"submit scope (and the tool in the allowlist, when the token carries one).",
+			write: true,
+			inputSchema: objectSchema(map[string]any{
+				"tool": stringProp("Tool id of the service to restart; must be kind=service"),
+			}, []string{"tool"}),
+			call: func(ctx context.Context, e env, args map[string]any) (any, error) {
+				toolID, err := requireString(args, "tool")
+				if err != nil {
+					return nil, err
+				}
+				return e.exec.RestartService(ctx, e.ident, toolID)
 			},
 		},
 		{
@@ -548,6 +573,10 @@ func intProp(desc string) map[string]any {
 	return map[string]any{"type": "integer", "description": desc}
 }
 
+func boolProp(desc string) map[string]any {
+	return map[string]any{"type": "boolean", "description": desc}
+}
+
 // requireString reads a mandatory non-empty string argument.
 func requireString(args map[string]any, key string) (string, error) {
 	v := optString(args, key)
@@ -601,6 +630,19 @@ func optInt(args map[string]any, key string) int {
 		}
 	}
 	return 0
+}
+
+// optBool reads an optional boolean argument. A real bool is used as-is; the
+// strings "true"/"false" are accepted too (some MCP clients stringify scalars).
+// Anything else is false rather than a guess.
+func optBool(args map[string]any, key string) bool {
+	switch v := args[key].(type) {
+	case bool:
+		return v
+	case string:
+		return strings.EqualFold(strings.TrimSpace(v), "true")
+	}
+	return false
 }
 
 // optObject reads an optional free-form object (job params, resource overrides).
