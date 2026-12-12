@@ -963,3 +963,100 @@ func TestEntrySymlinkCannotEscapeThePackage(t *testing.T) {
 		t.Fatalf("Load error = %v, want an entry escape", err)
 	}
 }
+
+// TestValidateRejectsForeignKindBackendFields pins the "no silently dead
+// configuration" rule: a field that the runtime would never read for this
+// kind/backend is rejected at registration, with the reason and the
+// alternative in the message. Every row here passed Validate before the fix
+// (reproduced with tool validate on 2026-12-13).
+func TestValidateRejectsForeignKindBackendFields(t *testing.T) {
+	const serviceBase = `
+schemaVersion: 1
+id: demo
+version: 0.1.0
+name: Demo
+kind: service
+backend: local
+entry: work.sh
+resources: {cpu: 1, memory: "1Gi"}
+ingress: {port: 8080}
+lifecycle: {restart: never, max_lifetime: "1h", idle_ttl: "30m"}
+`
+	const externalBase = `
+schemaVersion: 1
+id: demo
+version: 0.1.0
+name: Demo
+kind: service
+backend: external
+external: {host: 127.0.0.1, port: 3838}
+ingress: {port: 8080}
+`
+	cases := []struct {
+		name    string
+		yaml    string
+		extra   map[string]string
+		wantSub string
+	}{
+		{
+			name:    "service with completion",
+			yaml:    serviceBase + "completion: {doneWhen: {type: file_exists, path: \"/workspace/out/_SUCCESS\"}}\n",
+			wantSub: "cannot declare completion",
+		},
+		{
+			name:    "service with interface.outputs",
+			yaml:    serviceBase + "interface:\n  outputs: [{name: outs, type: directory}]\n",
+			wantSub: "cannot declare interface.outputs",
+		},
+		{
+			name:    "service with internal",
+			yaml:    serviceBase + "internal: {executor: local, parallelism: 2}\n",
+			wantSub: "only applies to kind: task",
+		},
+		{
+			name:    "external with resources",
+			yaml:    externalBase + "resources: {cpu: 8, memory: \"32Gi\", walltime: \"1:00:00\"}\n",
+			wantSub: "resources would never be applied",
+		},
+		{
+			name:    "external with workspace.init_from",
+			yaml:    externalBase + "workspace: {init_from: tpl}\n",
+			extra:   map[string]string{"tpl/.keep": ""},
+			wantSub: "workspace.init_from would never be used",
+		},
+		{
+			name:    "external with home.init_from",
+			yaml:    externalBase + "home: {init_from: tpl}\n",
+			extra:   map[string]string{"tpl/.keep": ""},
+			wantSub: "home.init_from would never be used",
+		},
+		{
+			name:    "external with lifecycle",
+			yaml:    externalBase + "lifecycle: {restart: never, max_lifetime: \"1h\"}\n",
+			wantSub: "lifecycle does not apply",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"tool.yaml": tc.yaml, "work.sh": minimalWork}
+			for k, v := range tc.extra {
+				files[k] = v
+			}
+			dir := writeTool(t, files)
+			_, err := Load(dir)
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.wantSub)
+			}
+		})
+	}
+	// Positive controls: the bases themselves must stay valid, so the
+	// rejections above are about the foreign field, not a broken base.
+	for name, yaml := range map[string]string{"service": serviceBase, "external": externalBase} {
+		t.Run("valid base "+name, func(t *testing.T) {
+			dir := writeTool(t, map[string]string{"tool.yaml": yaml, "work.sh": minimalWork})
+			if _, err := Load(dir); err != nil {
+				t.Fatalf("base %s must load: %v", name, err)
+			}
+		})
+	}
+}

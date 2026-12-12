@@ -776,11 +776,12 @@ SRCOS 保证"每个实例只挂自己的 workspace + 自己声明的 storage，�
 | `command[0]` 非空；`${...}` 只能引用 SRCOS 给这个 `kind` 注入的变量，括号必须闭合 | 拒绝注册（错在注册时，不是运行时） |
 | `environment` 必须是 `config/environments.yaml` 里已声明的 id | 拒绝注册（机器无关，所以 CI 能拦） |
 | `environment` 的 `root` 在本机不可读 / `provides` 缺失 | **警告**（不阻断）；启动实例时硬失败 |
-| `kind: service` 必须有 `ingress` + `lifecycle`（`port` 可选） | 拒绝注册 |
+| `kind: service` 必须有 `ingress` + `lifecycle`（`port` 可选；`backend: external` 免 `lifecycle`，它不归 SRCOS 管） | 拒绝注册 |
+| `kind: service` 不得声明 `completion` / `interface.outputs` / `internal` —— 服务没有退出码可判、没有产物清单、没有样本级 fan-out（结果写 `/workspace` 后浏览） | 拒绝注册（静默无效的配置不接受） |
 | `kind: task` 不能有 `ingress` / `lifecycle`，必须有 `resources.walltime` | 拒绝注册 |
 | `ingress.backend_path` 必须绝对；`ingress.port` ≥ 0；`ingress.bwlimit` ≥ 0 | 拒绝注册 |
 | `backend: external` 必须有 `external: {host, port}`，且 host 为回环、port 在范围内 | 拒绝注册 |
-| `backend: external` 不得声明 `command`/`entry`/`environment`/`requires_storages`/`agent`/`resources` | 拒绝注册（跑了也没人用） |
+| `backend: external` 不得声明 `command`/`entry`/`environment`/`requires_storages`/`agent`/`resources`/`workspace`/`home`/`lifecycle` | 拒绝注册（跑了也没人用；被转发后端的资源与寿命归它自己） |
 | `external` 只能配 `backend: external` | 拒绝注册 |
 | `sandbox: apptainer` 必须有 `image` | 拒绝注册 |
 | `sandbox: none` 不能有 `requires_storages` —— 声明的 storage 要 bind 进 mount namespace，而 `none` 不建 namespace | 拒绝注册 |

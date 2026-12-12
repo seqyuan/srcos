@@ -126,10 +126,10 @@ type Tool struct {
 	// Exactly one of Command / Entry must be set.
 	Command []string `yaml:"command,omitempty"`
 
-	Interface        Interface `yaml:"interface"`
-	RequiresStorages []string  `yaml:"requires_storages,omitempty"`
+	Interface        Interface  `yaml:"interface"`
+	RequiresStorages []string   `yaml:"requires_storages,omitempty"`
 	Resources        *Resources `yaml:"resources,omitempty"`
-	Internal         *Internal `yaml:"internal,omitempty"`
+	Internal         *Internal  `yaml:"internal,omitempty"`
 
 	Ingress    *Ingress      `yaml:"ingress,omitempty"`
 	Lifecycle  *Lifecycle    `yaml:"lifecycle,omitempty"`
@@ -918,6 +918,18 @@ func (t *Tool) Validate() error {
 		if t.Lifecycle == nil && !external {
 			bad("kind: service requires lifecycle")
 		}
+		// Fields the runtime never reads for a service are dead configuration,
+		// not harmless extras: reject them with the reason and the alternative
+		// (the same rule tool-spec §9 already applies to external backends).
+		if t.Completion != nil {
+			bad("kind: service cannot declare completion: a service has no exit code to judge (its lifetime is lifecycle, its readiness is ingress.healthcheck)")
+		}
+		if len(t.Interface.Outputs) > 0 {
+			bad("kind: service cannot declare interface.outputs: a service has no artifact list (write results under /workspace and browse them)")
+		}
+		if t.Internal != nil {
+			bad("internal.executor describes a tool's own fan-out; it only applies to kind: task")
+		}
 	default:
 		bad("kind must be %q or %q, got %q", KindTask, KindService, t.Kind)
 	}
@@ -961,6 +973,18 @@ func (t *Tool) Validate() error {
 		}
 		if len(t.RequiresStorages) > 0 {
 			bad("backend: external runs no unit, so requires_storages would never be mounted")
+		}
+		if t.Resources != nil {
+			bad("backend: external starts nothing, so resources would never be applied (the forwarded backend owns its own footprint)")
+		}
+		if t.Workspace != nil {
+			bad("backend: external runs no unit, so workspace.init_from would never be used")
+		}
+		if t.Home != nil {
+			bad("backend: external runs no unit, so home.init_from would never be used")
+		}
+		if t.Lifecycle != nil {
+			bad("backend: external is not owned by SRCOS; lifecycle does not apply (the forwarded backend's lifetime is its own)")
 		}
 		if t.Ingress == nil {
 			bad("backend: external requires ingress (healthcheck / backend_path)")
