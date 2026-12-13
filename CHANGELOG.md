@@ -1,5 +1,45 @@
 # Changelog
 
+## 未发布
+
+- **服务启动语义变更（ADR-033，行为变更）**：`start` 不再无条件停旧起新。同参启动是 **no-op**
+  （返回现有实例，不重启）；不同参启动默认 **409**，需显式 `replace=true` 才替换。新增
+  `POST /api/tools/<id>/restart` 与 `srcos svc restart`（从实例记录重建提交，同参也换进程）；
+  `svc start` 新增 `--replace`。MCP `srcos_start_service` 增 `replace` 参数、新增 `srcos_restart_service`。
+  **agent 重试/双击/刷新不再误杀活实例**。删除只写不读的 `srcos-service.json` manifest。
+
+- **产物路径成为契约（ADR-032，行为变更）**：每个 `interface.outputs` 注入 `SRCOS_OUTPUT_<NAME>`；
+  提交未声明 outputs 时平台补默认 `/workspace/out/<name>`（兜底表单第一次有产物）；显式 outputs
+  与 interface **按位置对应**，数量不等拒绝。同一份 `work.sh` 在直跑/流程/自带 UI 三个上下文都对。
+  以前"声明了 outputs 但表单提交"的任务没有产物，现在默认生成。
+
+- **服务名与 svc start flag 修复**：服务实例记录保留用户提供的名字（此前被工具名覆盖）；
+  `svc start --cpu/--mem` 现在生效，`--time/--output/--force` 对 service 无效改为**明确拒绝**
+  （此前静默吞掉）；服务表单不再渲染无效的"时长"输入。
+
+- **external 启动竞态修复**：启动探活窗口内的 cancel 不再被健康检查成功覆盖（此前已停止的
+  实例会复活、路由重发布）；改用与 local/SGE 同一套 generation 守卫。
+
+- **服务日志跨重启保留 + 启动时上限（行为变更）**：服务日志从"每次启动截断"改为 **append、跨重启保留**；
+  超过 64 MiB 时下次启动先轮转成 `<log>.1`（只留上一代）。任务日志仍每次截断。运行期不轮转，
+  `srcos doctor` 对超限的运行中服务告警。
+
+- **服务 lifecycle 默认值（行为变更）**：`lifecycle: {}` 或留空字段现在取默认值
+  `restart: on-failure`、`max_lifetime: 12h`（`idle_ttl` 仍默认 0）。**升级后原本无限运行的
+  服务会在 12h 被回收**；需要更长的工具请显式声明 `max_lifetime`。`tool validate` / `tool list`
+  会打印补齐了哪些默认值，不静默。降级 local（无 user systemd）不执行 restart。
+
+- **local task 的 walltime 真正生效（行为变更）**：systemd 任务加 `RuntimeMaxSec`，超时被杀的任务
+  报 `exceeded walltime <H:MM:SS>`（判定优先读 systemd `Result=timeout`，不会把边界附近的其他失败误标）。
+  以前"超时但跑完"的任务现在会被杀。service 不受影响（上限仍是 `lifecycle.max_lifetime`），
+  服务表单不再显示无效的"时长"输入。降级模式（无 user systemd）由 watchdog 强制（到点杀进程）。
+
+- **注册期收紧（行为变更）**：`kind: service` 声明 `completion` / `interface.outputs` / `internal`，
+  以及 `backend: external` 声明 `resources` / `workspace` / `home` / `lifecycle`，现在一律拒绝注册
+  （此前静默通过但运行时永不生效；`tool-spec §9` 早已承诺拒绝 external 的 resources）。
+  错误文案给出原因与替代做法。仓库内示例与 e2e 工具均不含这些组合，无需迁移；
+  第三方包若命中，删掉对应字段即可（它们本来就没有效果）。
+
 ## v0.5.1 — 2026-12-12
 
 发布后实测发现并修掉一个初始化顺序造成的可用性缺口（v0.5.0 产物实测时暴露）。
