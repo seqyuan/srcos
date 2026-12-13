@@ -30,6 +30,9 @@
 > **代码地图**：`runtime/startdecision.go`（DecideStart/JobFromRecord）、`job.go`（EffectiveOutputs/OutputEnvName）、
 > `tool.go`（Res/EnvNameSuffix/lifecycleDefaults）、`run.go`（annotateWalltimeTimeout/outputEnv/watchdog）、`local.go`（RuntimeMaxSec/ServiceLogCap）。
 > **下一步**：本轮 P0+P1 清零；P2（共享实例/静态托管/命名/CLI 配额一致化/local GPU/运行期日志轮转）未拍板不动（方案 §7）。
+> **发版**：`2454781` release commit（仅 CHANGELOG）+ annotated tag **v0.6.0** 已推送，release run 49057124852 全绿
+> （vet/test -race/降级 e2e/前端构建/发布）；amd64 发布包 `sha256sum -c` 通过、`--version` = SRCOS v0.6.0。
+> P2 需先定 scope：可立即做的安全小项（CLI 配额 README 文档、/tasks 加 tab）与需 brainstorm+ADR 的设计项（共享实例/静态托管/卡片收进 Grant/运行期轮转）分开推进。
 >
 > 2026-12-12（**v0.5.0 / v0.5.1 发版：UI 评审 P2 收尾**）：`af39422`（任务状态可见性）经我独立复核 + 实测后，`74e465b`/`a9cf39d` 补两处语义注释（标题计数描述**当前视图**；`stopped` 统一 ■，orphaned 的错误留给详情页），`66a5749` 定版 **v0.5.0**，release run 48998714245 全绿，amd64 包校验通过。**随后用发布包实测时发现真缺口**：全新账号 `/view?src=srcos://file/home` 404、首次上传 `not found: /home/<user>`——虚拟 home 只有跑过第一个实例才创建，这是**初始化顺序**问题而非策略。修法：内置作用域的**根**（home `0700` / workspace `0755`，均经 `safefs.MkdirAllBeneath` 落在 `data/` 下）在「选择页列出 / 直链解析 / 上传写入」三处按需物化；**仍不做**：创建任意子目录（mkdir 是另一个动词，缺子目录依旧拒绝）、创建 storage 根（管理员声明，缺失是配置错误）。顺带修掉一个**因错误原因通过的测试**：`TestUploadIntoWorkspaceRequiresGrantAndTool` 此前依赖 workspace 目录不存在，从未真正走到 Grant 门；改用 alice-only 策略后断言 bob 被读侧同一条规则拒绝。`4d2a234` 修复 + `f004530` 定版 **v0.5.1**，release run 48999275386 全绿，发布包实测「直达 home 200 / 首次上传成功 / 子目录 404」。**踩坑**：两次把 CHANGELOG 混进功能提交（`git add -A` 的惯性）——release commit 应只含 CHANGELOG，已 `git reset --mixed` 拆分。
 >
