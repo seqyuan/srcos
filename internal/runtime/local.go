@@ -214,6 +214,21 @@ func systemdUnitResult(unit string) (string, bool) {
 	return strings.TrimSpace(string(out)), true
 }
 
+// ServiceLogCap is the size beyond which a service's log is rotated to .1 at
+// the next start (P1-3). It is a start-time bound, not a runtime one.
+const ServiceLogCap = 64 << 20 // 64 MiB
+
+// rotateServiceLogIfOverCap renames an over-cap service log to <path>.1 before
+// a fresh start, keeping one previous generation. Best effort: a failed rename
+// must not block the start (the log keeps appending, and doctor warns).
+func rotateServiceLogIfOverCap(path string, limit int64) {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() <= limit {
+		return
+	}
+	_ = os.Rename(path, path+".1")
+}
+
 // Start launches the unit.
 func (l *Local) Start(ctx context.Context, req StartRequest) (Handle, error) {
 	inner, err := BuildInner(req.Tool, req.View, req.Spec, req.Cwd, req.Argv, req.Env)
@@ -221,9 +236,19 @@ func (l *Local) Start(ctx context.Context, req StartRequest) (Handle, error) {
 		return nil, err
 	}
 
-	// The log file is created (and truncated) here so it exists before the unit
-	// starts: systemd appends to it, or a plain child writes to it.
-	logFile, err := os.Create(req.LogPath)
+	// The log file exists before the unit starts: systemd appends to it, or a
+	// plain child writes to it. A task's log is truncated each start (one run, one
+	// log); a service's log survives restarts (append), so an over-cap log is
+	// rotated to .1 first — a long-lived service cannot grow its log without
+	// bound. Runtime rotation is deliberately not done: a rename would leave
+	// systemd's open fd writing the old file (P1-3).
+	var logFile *os.File
+	if req.Tool.Kind == tool.KindService {
+		rotateServiceLogIfOverCap(req.LogPath, ServiceLogCap)
+		logFile, err = os.OpenFile(req.LogPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	} else {
+		logFile, err = os.Create(req.LogPath)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/seqyuan/srcos/internal/environment"
 	"github.com/seqyuan/srcos/internal/flow"
 	"github.com/seqyuan/srcos/internal/job"
+	srcosruntime "github.com/seqyuan/srcos/internal/runtime"
 	"github.com/seqyuan/srcos/internal/sandbox"
 	"github.com/seqyuan/srcos/internal/storage"
 	"github.com/seqyuan/srcos/internal/tool"
@@ -188,6 +189,27 @@ func doctorReport(configDir, toolsDir, flowsDir string) []doctorCheck {
 			add("flows", "fail", "%s", strings.Join(problems, "; "))
 		} else {
 			add("flows", "ok", "%d flow(s) valid", len(flows))
+		}
+	}
+
+	// A long-lived service can grow its log past the start-time cap during one
+	// run; runtime rotation is deliberately not done (a rename would leave
+	// systemd's fd on the old file), so warn the operator — the next start
+	// rotates it to .1 (P1-3).
+	if insts, err := srcosruntime.ListInstances(configDir); err == nil {
+		var over []string
+		for _, inst := range insts {
+			if inst.Kind != string(tool.KindService) || inst.State.Terminal() || inst.LogPath == "" {
+				continue
+			}
+			if fi, serr := os.Stat(inst.LogPath); serr == nil && fi.Size() > srcosruntime.ServiceLogCap {
+				over = append(over, fmt.Sprintf("%s (%d MiB)", inst.ID, fi.Size()>>20))
+			}
+		}
+		if len(over) > 0 {
+			add("service-logs", "warn", "over %d MiB (rotated to .1 at next start): %s", srcosruntime.ServiceLogCap>>20, strings.Join(over, ", "))
+		} else {
+			add("service-logs", "ok", "no running service log over %d MiB", srcosruntime.ServiceLogCap>>20)
 		}
 	}
 

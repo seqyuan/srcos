@@ -866,3 +866,68 @@ func TestStartServiceRefusesAPortServedByAnotherProcess(t *testing.T) {
 		t.Fatalf("released ports = %v, want [%d]", ports.released, port)
 	}
 }
+
+// TestRotateServiceLogIfOverCap pins the start-time log bound: an over-cap log
+// is renamed to .1 (one previous generation kept), an under-cap log is left
+// alone, and a missing log is a no-op.
+func TestRotateServiceLogIfOverCap(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "svc.log")
+	// Under cap: untouched.
+	if err := os.WriteFile(path, []byte("small"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rotateServiceLogIfOverCap(path, 1024)
+	if _, err := os.Stat(path + ".1"); !os.IsNotExist(err) {
+		t.Fatal("an under-cap log must not be rotated")
+	}
+	// Over cap: renamed to .1.
+	if err := os.WriteFile(path, make([]byte, 2048), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rotateServiceLogIfOverCap(path, 1024)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("the over-cap log must be renamed away")
+	}
+	if info, err := os.Stat(path + ".1"); err != nil || info.Size() != 2048 {
+		t.Fatalf(".1 = %v (%d bytes), want the old 2048-byte log", err, info.Size())
+	}
+	// Missing: no panic, no rotation.
+	rotateServiceLogIfOverCap(filepath.Join(dir, "absent.log"), 1024)
+}
+
+// TestServiceLogSurvivesRestart pins that a service's log is append across
+// restarts (unlike a task's, truncated each start): content from before a
+// restart is still there after it.
+func TestServiceLogSurvivesRestart(t *testing.T) {
+	h := newServiceHarness(t)
+	tl := h.tool(t)
+	ctx := context.Background()
+	inst, err := h.runner.StartService(ctx, tl, nil)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if inst.State != StateRunning {
+		t.Fatalf("state = %s (%s)", inst.State, inst.Error)
+	}
+	if err := h.runner.StopService(ctx, inst); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	// A marker written between runs must survive the next start (append).
+	f, err := os.OpenFile(inst.LogPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("SENTINEL-FROM-PREVIOUS-RUN\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	inst2, err := h.runner.StartService(ctx, tl, nil)
+	if err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	defer func() { _ = h.runner.StopService(ctx, inst2) }()
+	if !strings.Contains(readFile(t, inst2.LogPath), "SENTINEL-FROM-PREVIOUS-RUN") {
+		t.Fatal("a service log must survive restarts (append, not truncate)")
+	}
+}
