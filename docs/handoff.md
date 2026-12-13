@@ -11,6 +11,26 @@
 > | 这台机器的实测环境事实 | [`environments.md`](environments.md) |
 > | **目标 / 现状 / 下一步 / 已踩的坑** | **本文** |
 >
+> 2026-12-13（**两种 app 模式（task/service）评审修正：P0+P1 全部落地**）：先审后做。方案
+> [`plans/2026-12-13-two-app-modes-review-remediation.md`](plans/2026-12-13-two-app-modes-review-remediation.md)（本地不提交）经独立复核
+> （逐条对代码 + 实跑反例）后采纳 D1–D5 推荐项，并修正原方案四处问题（P0-6 漏 CLI/admin 旁路启动、
+> P0-5 fail() 已有守卫、附录反例缺 ingress/tpl、P1-1 漏 isReapable）。**P0 六项**：① 产物契约 ADR-032
+> （`SRCOS_OUTPUT_<NAME>` + 默认 `/workspace/out/<name>` + 位置对应，`job.EffectiveOutputs`）；② 服务名保留 +
+> `svc start` flag（--cpu/--mem 生效，--time/--output/--force 拒绝）；③ kind/backend 专属配置拒绝（`Tool.Resources`
+> 指针化 + `Res()`）；④ local task walltime（`RuntimeMaxSec` + 判定优先读 `Result=timeout`）；⑤ external 启动竞态
+> （`saveUnlessStoppedGeneration`）；⑥ 服务生命周期 ADR-033（`runtime.DecideStart` 同参 no-op/显式 replace/409，
+> `RestartService` 从记录重建，删 manifest，CLI/admin/HTTP/MCP 四路同一决策）。**P1 五项**：lifecycle 默认值
+> （restart=on-failure/max_lifetime=12h）+ 删幽灵 StateIdle；两张矩阵（kind×字段 §0.2 / backend×能力 §6.2）+ 9 处漂移；
+> 服务日志 append 跨重启 + 64MiB 启动轮转 + doctor 告警；`tool validate` 校 requires_storages；降级 walltime watchdog。
+> **已实测**：vet/test 全绿、-race（runtime/execute/job/tool/api/server/web/mcp/flowrun/主包）全绿、e2e 扩到 **33 步**
+> （新增默认产物/流程产物契约/walltime 超时/服务 no-op·409·restart/storages 负例）bwrap+降级均 PASS。
+> **踩坑**：① AGENTS 要求每提交独立 build+test 绿，所以"先红"测试在工作区跑红后与修复同提交，不落红色提交；
+> ② `docs/plans/` 被 .gitignore，方案文档不提交；③ CHANGELOG 累积在"未发布"节，单独 docs 提交，不混进功能提交；
+> ④ 服务日志原本 `os.Create` 对 task/service 都截断，P1-3 才改为 service append（原方案误以为已 append）。
+> **代码地图**：`runtime/startdecision.go`（DecideStart/JobFromRecord）、`job.go`（EffectiveOutputs/OutputEnvName）、
+> `tool.go`（Res/EnvNameSuffix/lifecycleDefaults）、`run.go`（annotateWalltimeTimeout/outputEnv/watchdog）、`local.go`（RuntimeMaxSec/ServiceLogCap）。
+> **下一步**：本轮 P0+P1 清零；P2（共享实例/静态托管/命名/CLI 配额一致化/local GPU/运行期日志轮转）未拍板不动（方案 §7）。
+>
 > 2026-12-12（**v0.5.0 / v0.5.1 发版：UI 评审 P2 收尾**）：`af39422`（任务状态可见性）经我独立复核 + 实测后，`74e465b`/`a9cf39d` 补两处语义注释（标题计数描述**当前视图**；`stopped` 统一 ■，orphaned 的错误留给详情页），`66a5749` 定版 **v0.5.0**，release run 48998714245 全绿，amd64 包校验通过。**随后用发布包实测时发现真缺口**：全新账号 `/view?src=srcos://file/home` 404、首次上传 `not found: /home/<user>`——虚拟 home 只有跑过第一个实例才创建，这是**初始化顺序**问题而非策略。修法：内置作用域的**根**（home `0700` / workspace `0755`，均经 `safefs.MkdirAllBeneath` 落在 `data/` 下）在「选择页列出 / 直链解析 / 上传写入」三处按需物化；**仍不做**：创建任意子目录（mkdir 是另一个动词，缺子目录依旧拒绝）、创建 storage 根（管理员声明，缺失是配置错误）。顺带修掉一个**因错误原因通过的测试**：`TestUploadIntoWorkspaceRequiresGrantAndTool` 此前依赖 workspace 目录不存在，从未真正走到 Grant 门；改用 alice-only 策略后断言 bob 被读侧同一条规则拒绝。`4d2a234` 修复 + `f004530` 定版 **v0.5.1**，release run 48999275386 全绿，发布包实测「直达 home 200 / 首次上传成功 / 子目录 404」。**踩坑**：两次把 CHANGELOG 混进功能提交（`git add -A` 的惯性）——release commit 应只含 CHANGELOG，已 `git reset --mixed` 拆分。
 >
 > 2026-12-12（**P2 收尾：全局完成通知裁定不做，改为任务状态可见性三件小事**）：先审后做。方案 [`plans/2026-12-12-notification-plan.md`](plans/2026-12-12-notification-plan.md) 升 **v2**：不做全局 SSE（唯一出处是 UI 评审表抄来的一行，无用户诉求；连接边界成本 2.5 人天 vs 功能本体 0.5）；**v2 复审又否掉了 v1 备查的进程内 ring + epoch + 新端点**——终态事实的权威存储是实例 YAML（文件系统即数据库），而 `GET /api/jobs` 今天就是会话认证、owner 过滤、含 state/exitCode/endedAt 的可轮询端点，ring 是在权威存储旁造第二份状态再用 epoch/LRU/静默播种修补副本。**D5（证据触发：回看延迟中位数 > 10min 且用户明确提出，剔除非正样本/重连噪声）改为纯前端轮询既有端点 + localStorage 游标，≤ 1 人天，服务端零改动**。本次落地（约 0.5 人天，全在 `internal/web/tasks.go`）：① `/tasks` 标题带未结束计数（`任务（N 进行中）`，归零恢复 plain，配合既有 30s meta refresh）；② 详情页 SSE 终态改 `document.title`（✓/✗/■，boot 带 name/site，无 JS 保持服务端标题）；③ 产物列变链接 → `/tasks/<id>#artifacts`，详情页产物区块加锚点；④ README 补跨设备写法（`audit.forward_url` 外发 / agent 轮询 `srcos_list_instances` + `task_status`，不新增邮件/webhook 通道）。**已实测**：vet/test 全绿；e2e 新增第 30 步（sleep 任务窗口内标题计数出现→结束后消失、产物链接+锚点）bwrap+降级均 PASS；Playwright 实测标题 `任务（1 进行中）` 与详情页终态 `✓ pw title long`。**踩坑**：e2e 的 siteTitle 是配置驱动的 `srcos-e2e`，断言别硬编码 SRCOS（首跑因此挂，改为断言形状）。**P2 至此全部收尾**；D5 未立项，触发条件见方案 §4。
