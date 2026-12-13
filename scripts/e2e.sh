@@ -438,6 +438,28 @@ fi
 "$BIN" tool validate -d "$CFG" --tools-dir "$TOOLS" >/dev/null || fail "tool validate failed"
 pass "tool package valid"
 
+# P1-4: requires_storages is a declaration-level check — a tool referencing an
+# undeclared storage fails tool validate (host-independent, so CI catches it).
+BADTOOLS="$TMP/bad-storages-tools"
+mkdir -p "$BADTOOLS/badstore"
+cat > "$BADTOOLS/badstore/tool.yaml" <<YAML
+schemaVersion: 1
+id: badstore
+name: "Bad Storage"
+kind: task
+backend: local
+sandbox: bwrap
+entry: work.sh
+requires_storages: [no-such-storage]
+resources: {cpu: 1, memory: "256Mi", walltime: "0:01:00"}
+YAML
+printf '#!/bin/sh\nexit 0\n' > "$BADTOOLS/badstore/work.sh"
+if "$BIN" tool validate -d "$CFG" --tools-dir "$BADTOOLS" > "$TMP/badstore.log" 2>&1; then
+  fail "tool validate accepted an undeclared requires_storages"
+fi
+contains "$(cat "$TMP/badstore.log")" 'NOT declared' || fail "validate error must name the undeclared storage"
+pass "requires_storages 未声明 → tool validate 拒绝"
+
 # ── 2. 用户 + 授权 ──────────────────────────────────────────────────────
 step 2 "创建用户 $USER_NAME + 管理员，并授权 $TOOL"
 printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | "$BIN" user "$USER_NAME" -d "$CFG" >/dev/null \

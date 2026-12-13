@@ -625,8 +625,8 @@ SRCOS 内部用 `Jail` 双向映射到宿主真实路径，**工具不需要知�
 | 工具侧 | `requires_storages: [id]` | `environment: id` |
 | 挂载 | `host_root` → `sandbox_path`（可不同） | `root` → **同一路径**（解释器内部用绝对路径） |
 | 环境变量 | — | 环境的 `env:` 插在平台默认与工具 `env:` 之间 |
-| 注册期断言 | 声明的 storage 必须存在 | `provides: [R, Rscript]` 必须可执行 |
-| 宿主不可达时 | 警告 + 启动硬失败 | 警告 + 启动硬失败 |
+| 声明校验 | `tool validate` 拒绝未声明的 id（声明层，机器无关）；网关启动 warning；实例启动 `ForTool` 硬失败 | `tool validate` 拒绝未声明的 id；实例启动硬失败 |
+| 宿主不可达时 | 警告（不阻断）+ 启动硬失败 | 警告（不阻断）+ 启动硬失败 |
 
 `ro_mounts` + `env:` 仍保留为**逃生口**（单机、临时、工具自带二进制）。
 完整示例与三条硬要求见 [`config/environments.example.yaml`](../config/environments.example.yaml)。
@@ -819,6 +819,7 @@ SRCOS 保证"每个实例只挂自己的 workspace + 自己声明的 storage，�
 | 提交的 `type: file/directory/path` 值落在 `from` 声明的 storage 之外，或实际类型不符 | 拒绝提交（`runtime.ValidatePathParams`） |
 | `job.outputs` 落在只读挂载（如 `/tool`）或未挂载路径（如 `/etc`） | 拒绝运行（`runtime.ValidateOutputMounts`） |
 | `from` 必须是 `requires_storages` 的子集 | 拒绝注册 |
+| `requires_storages` 的 id 必须已在 `storages.yaml` 声明 | `tool validate` 拒绝（声明层，机器无关）；网关启动 warning；实例启动 `ForTool` 硬失败 |
 | `type: enum` 必须有 `values` | 拒绝注册 |
 | `interface` 的 `name` 在同一工具内唯一 | 拒绝注册 |
 | `outputs[].type` 只能是 `file` / `directory`；`provides` 只能用于 directory | 拒绝注册 |

@@ -224,6 +224,20 @@ func NewWithOptions(state *config.StateConfig, configDir string, opts Options) *
 			log.Printf("[srcos] warning: %s", problem)
 		}
 	}
+	// A tool may require a storage that is not declared yet (package deployed
+	// before storages.yaml is updated). Warn, don't block: the instance-start
+	// ForTool check is the hard gate and `tool validate` is the declaration gate.
+	if storages != nil {
+		if tools, err := tool.Discover(toolsDir); err == nil {
+			for _, t := range tools {
+				for _, id := range t.RequiresStorages {
+					if _, ok := storages.Get(id); !ok {
+						log.Printf("[srcos] warning: tool %s requires storage %q not declared in storages.yaml (its instances will fail to start until it is)", t.ID, id)
+					}
+				}
+			}
+		}
+	}
 
 	// Named environments: the write path needs the same provider the supervisor
 	// was built with, or a task/flow submitted through the gateway fails at

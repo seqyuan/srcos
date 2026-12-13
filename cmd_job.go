@@ -87,8 +87,16 @@ func runToolCmd(args []string) {
 		}
 
 	case "validate":
+		// requires_storages is a declaration-level check (host-independent, so CI
+		// catches it): every id a tool requires must be declared in storages.yaml.
+		// Reachability is a separate, non-blocking warning at start.
+		storagesPath := config.StoragesPath(*configDir)
+		storages, serr := storage.Load(storagesPath)
+		if serr != nil {
+			fatalf("%v", serr)
+		}
 		if len(positional) > 0 {
-			validateOneTool(positional[0], envs, envPath)
+			validateOneTool(positional[0], envs, envPath, storages, storagesPath)
 			return
 		}
 		tools, err := tool.Discover(root)
@@ -100,7 +108,7 @@ func runToolCmd(args []string) {
 			return
 		}
 		for _, t := range tools {
-			validateOneTool(t.Dir, envs, envPath)
+			validateOneTool(t.Dir, envs, envPath, storages, storagesPath)
 		}
 		fmt.Printf("\n%d tool(s) valid under %s\n", len(tools), root)
 
@@ -121,7 +129,7 @@ func versionLabel(v string) string {
 
 // validateOneTool loads a tool and reports its contract plus whether the
 // declared sandbox can actually run on this host.
-func validateOneTool(dir string, envs environment.Provider, envPath string) {
+func validateOneTool(dir string, envs environment.Provider, envPath string, storages storage.Provider, storagesPath string) {
 	t, err := tool.Load(dir)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -144,6 +152,27 @@ func validateOneTool(dir string, envs environment.Provider, envPath string) {
 		len(t.Interface.Inputs), len(t.Interface.Outputs), t.RequiresStorages)
 	if defs := t.LifecycleDefaultsApplied(); len(defs) > 0 {
 		fmt.Printf("     lifecycle 默认值（未声明，平台补齐）：%s\n", strings.Join(defs, ", "))
+	}
+
+	// requires_storages: every id must be declared in storages.yaml. This is the
+	// declaration-level half of ADR-020 (the instance-start ForTool check is the
+	// other half); it is host-independent, so CI catches a missing declaration.
+	if len(t.RequiresStorages) > 0 {
+		var missing []string
+		for _, id := range t.RequiresStorages {
+			if _, ok := storages.Get(id); !ok {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) > 0 {
+			var declared []string
+			for _, s := range storages.List() {
+				declared = append(declared, s.ID)
+			}
+			fmt.Fprintf(os.Stderr, "     requires_storages %v: NOT declared in %s\n", missing, storagesPath)
+			fmt.Fprintf(os.Stderr, "\u2192 declared storages: %v (add the missing ids to storages.yaml)\n", declared)
+			os.Exit(1)
+		}
 	}
 
 	path, ok, why := sandboxStatus(t)
