@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/seqyuan/srcos/internal/audit"
@@ -490,7 +491,25 @@ func (r *Runner) RunTaskWithStarted(ctx context.Context, t *tool.Tool, loaded *j
 		onStarted()
 	}
 
+	// Degraded local (no user systemd) has neither RuntimeMaxSec nor a scheduler
+	// h_rt: enforce walltime with a watchdog so a runaway task cannot outlive its
+	// ceiling. systemd local and SGE enforce it themselves (P0-4 / h_rt), so the
+	// watchdog is only for the plain-child path.
+	var timedOut atomic.Bool
+	var watchdog *time.Timer
+	if local, ok := backend.(*Local); ok && !local.useSystemd() {
+		if secs := walltimeSeconds(t, loaded.Job); secs > 0 {
+			watchdog = time.AfterFunc(time.Duration(secs)*time.Second, func() {
+				timedOut.Store(true)
+				_ = h.Stop(context.Background())
+			})
+		}
+	}
+
 	status := h.Wait(ctx)
+	if watchdog != nil {
+		watchdog.Stop()
+	}
 
 	// A deliberate stop is the authority. `Cancel` / `flow cancel` / the reaper
 	// run in another goroutine (or another process) and write `stopped` while this
@@ -511,6 +530,9 @@ func (r *Runner) RunTaskWithStarted(ctx context.Context, t *tool.Tool, loaded *j
 	default:
 		applyExitStatus(inst, status)
 		annotateWalltimeTimeout(inst, finished)
+		if timedOut.Load() && inst.State == StateFailed {
+			inst.Error = "exceeded walltime " + job.EffectiveResources(loaded.Job, t).Walltime
+		}
 	}
 
 	// A doneWhen probe defers the real verdict: exit 0 then only means

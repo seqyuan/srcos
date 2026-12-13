@@ -139,7 +139,7 @@ resources:
   memory: "32Gi"                    # 必需，支持 Gi/Mi/G/M
   walltime: "4:00:00"               # task 必需，H:MM:SS。local(systemd) 用 RuntimeMaxSec 强制、
                                     # SGE 用 h_rt 强制；超时被杀的任务报 "exceeded walltime"。
-                                    # 降级 local（无 user systemd）暂不强制（见 §6 能力矩阵）。
+                                    # 降级 local（无 user systemd）由 watchdog 强制（到点杀进程）。
                                     # 对 service 只是 SGE 租约种子，本地上限是 lifecycle.max_lifetime。
   queue: "sci.q"                    # 可选，sge 队列名
   gpu: 0                            # 可选，GPU 数（默认 0）

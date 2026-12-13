@@ -1334,5 +1334,25 @@ contains "$(cat "$DATA/flows/$USER_NAME/runs/e2e-tick-run/flowrun.yaml")" 'succe
   || fail "the flow run record does not show success (provides should have passed)"
 pass "同一份 work.sh 在流程里写对了路径，provides 通过"
 
+# ── 33. walltime 超时被杀（P0-4 / P1-5）──────────────────────────────
+step 33 "walltime 超时的任务被杀并报 exceeded walltime"
+WT_SH="$TMP/walltime-work.sh"
+printf '#!/bin/sh\nsleep 30\n' > "$WT_SH"
+WT_OUT="$("$BIN" job submit -d "$CFG" --tools-dir "$TOOLS" --user "$USER_NAME" \
+  -n "e2e walltime" --tool "$SCRIPT_TOOL" --time 0:00:01 "$WT_SH")" \
+  || fail "walltime job submit failed"
+WTJID="$(printf '%s\n' "$WT_OUT" | awk '/^submitted /{print $2; exit}')"
+[ -n "$WTJID" ] || fail "could not read the walltime job id"
+WTINST="$USER_NAME-$SCRIPT_TOOL-$WTJID"
+for _ in $(seq 1 $((TIMEOUT * 2))); do
+  if grep -qE '^state: (failed|stopped|succeeded)' "$DATA/instances/$WTINST.yaml" 2>/dev/null; then break; fi
+  sleep 0.5
+done
+grep -q '^state: failed' "$DATA/instances/$WTINST.yaml" 2>/dev/null \
+  || fail "a task outliving its walltime must end failed: $(grep '^state:' "$DATA/instances/$WTINST.yaml" || true)"
+contains "$(cat "$DATA/instances/$WTINST.yaml")" 'exceeded walltime' \
+  || fail "the verdict must say exceeded walltime: $(grep '^error:' "$DATA/instances/$WTINST.yaml" || true)"
+pass "walltime 超时被杀，判决为 exceeded walltime"
+
 echo
-printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor → svc reconcile 退出码 → job list 过滤 → 提交事实/重跑 → 日志搜索 → 上传 → 资源页降噪 → 首页聚合 → 表单配额 → 流程运行页 → 任务状态可见性 → 默认产物路径 → 流程产物契约\n'
+printf '\033[32m[e2e] PASS\033[0m  提交 → 队列 → 执行 → 判定 → 日志 → 资源查看 → agent token → 审计 → 管理端 → 启动服务 → 申请审批 → 幂等键 → 审计外发 → 转发 → 自助启动/停止 → 存活对账 → script 单 job → UI 状态/产物 → environment → path 闭包 → flow 重启对账 → healthz/readyz/metrics → doctor → svc reconcile 退出码 → job list 过滤 → 提交事实/重跑 → 日志搜索 → 上传 → 资源页降噪 → 首页聚合 → 表单配额 → 流程运行页 → 任务状态可见性 → 默认产物路径 → 流程产物契约 → walltime 超时\n'

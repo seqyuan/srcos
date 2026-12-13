@@ -218,3 +218,31 @@ func TestWalltimeKillIsReportedAsExceeded(t *testing.T) {
 		t.Fatalf("error = %q, want it to say exceeded walltime", inst.Error)
 	}
 }
+
+// TestDegradedWalltimeWatchdog pins P1-5: without user systemd there is no
+// RuntimeMaxSec, so the runner enforces walltime with a watchdog. A task that
+// outlives its walltime is killed promptly and reported as "exceeded walltime".
+func TestDegradedWalltimeWatchdog(t *testing.T) {
+	h := newHarness(t, "none", "#!/bin/sh\nsleep 30\n", "")
+	// The default harness backend is degraded Local (SystemdUser: false).
+	tl := h.tool(t)
+	tl.Resources.Walltime = "0:00:01"
+	loaded := h.submit(t, "jwd", `{"schemaVersion":1,"name":"degraded walltime","command":["bash","work.sh"]}`)
+	if err := os.WriteFile(filepath.Join(loaded.Dir, "work.sh"), []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	inst, err := h.runner.RunTask(context.Background(), tl, loaded)
+	if err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if inst.State != StateFailed {
+		t.Fatalf("state = %s, want failed (the task outlived its walltime)", inst.State)
+	}
+	if !strings.Contains(inst.Error, "exceeded walltime") {
+		t.Fatalf("error = %q, want exceeded walltime", inst.Error)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("the watchdog did not kill promptly: %s", elapsed)
+	}
+}
