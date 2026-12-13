@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/seqyuan/srcos/internal/agenttoken"
+	"github.com/seqyuan/srcos/internal/runtime"
 )
 
 // tokenJSON posts a JSON body with a bearer credential. The bearer path is
@@ -120,5 +121,55 @@ func TestRunFlowEndpointWithoutFlowsDir(t *testing.T) {
 	// The harness has no flow directory, so this deployment cannot run flows.
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("run_flow without a flows dir = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// TestServiceStartNoOpAndConflictOverHTTP pins the HTTP spelling of ADR-033:
+// the start route passes replace through, an identical submission against a
+// live record is a no-op (201, noOp), and a different one is a 409 — both
+// decided before any backend is touched, so a pre-written record is enough.
+func TestServiceStartNoOpAndConflictOverHTTP(t *testing.T) {
+	h, store := newTokenHarness(t)
+	submit := mintSubmitToken(t, h, store, "web")
+
+	// A live instance record for (alice, web) running the tool defaults.
+	inst := &runtime.Instance{
+		ID: runtime.InstanceID("alice", "web", ""), User: "alice", Tool: "web",
+		Kind: "service", State: runtime.StateRunning, Backend: "local",
+		RequestedCPU: 1, RequestedMemory: "1Gi",
+		RoutePath: "/proxy/alice/web", Endpoint: "127.0.0.1:8080",
+	}
+	if err := runtime.SaveInstance(runtime.InstancePath(h.configDir, inst.ID), inst); err != nil {
+		t.Fatal(err)
+	}
+
+	// Identical submission: no-op, returns the existing instance.
+	rec := tokenJSON(h.Handler, "POST", "/api/tools/web/start", submit, `{}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("same-param start = %d %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), `"noOp":true`) {
+		t.Fatalf("body must report the no-op: %s", rec.Body)
+	}
+
+	// Different resources without replace: 409, and the message says how.
+	rec = tokenJSON(h.Handler, "POST", "/api/tools/web/start", submit, `{"resources":{"memory":"512Mi"}}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("different-param start = %d %s, want 409", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "replace=true") {
+		t.Fatalf("409 must tell the caller how to replace: %s", rec.Body)
+	}
+
+	// A read-only token cannot restart (scope gate), and a tool with no record
+	// is a 404 with the "start it first" hint — both decided before any start.
+	read := mintToken(t, store, "alice", agenttoken.ScopeRead)
+	rec = tokenJSON(h.Handler, "POST", "/api/tools/web/restart", read, `{}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("read-only restart = %d %s", rec.Code, rec.Body)
+	}
+	rec = tokenJSON(h.Handler, "POST", "/api/tools/demo/restart", submit, `{}`)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("restart without record = %d %s, want 404", rec.Code, rec.Body)
 	}
 }
