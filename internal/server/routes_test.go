@@ -200,13 +200,16 @@ func TestStoppedServiceStopsBeingReachable(t *testing.T) {
 		t.Fatalf("a starting instance must not be routed: %d", rec.Code)
 	}
 
-	// Idle is still serving (a service with no recent traffic).
+	// Idleness is not a state: a running service with no recent traffic is still
+	// routed. The ghost StateIdle was removed — idle is derived from LastActiveAt
+	// for the reaper, never a routing state.
 	saveService(t, configDir, "alice", "web", sink.endpoint(), func(i *runtime.Instance) {
-		i.State = runtime.StateIdle
+		i.State = runtime.StateRunning
+		i.LastActiveAt = time.Now().UTC().Add(-time.Hour)
 	})
 	srv.syncRoutes()
 	if rec := srv.getAs(t, "alice", "/proxy/alice/web/", ""); rec.Code != 200 {
-		t.Fatalf("an idle instance is still serving: %d", rec.Code)
+		t.Fatalf("a running-but-idle instance is still serving: %d", rec.Code)
 	}
 }
 

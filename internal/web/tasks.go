@@ -40,7 +40,6 @@ var taskStates = map[string]taskStateMeta{
 	"pending":   {"排队中", "warn"},
 	"starting":  {"启动中", "warn"},
 	"running":   {"运行中", "live"},
-	"idle":      {"空闲", "live"},
 	"submitted": {"已提交（等待完成）", "warn"},
 	"stopping":  {"停止中", "warn"},
 	"succeeded": {"成功", "ok"},

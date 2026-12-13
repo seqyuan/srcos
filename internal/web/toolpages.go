@@ -341,8 +341,6 @@ func serviceStateLabel(state string) (string, string) {
 	switch state {
 	case "running":
 		return "运行中", "on"
-	case "idle":
-		return "空闲", "on"
 	case "starting", "pending", "submitted":
 		return "启动中", "warn"
 	case "stopping":

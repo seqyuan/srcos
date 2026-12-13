@@ -198,7 +198,8 @@ pending ──▶ running ──▶ succeeded   (退出码 0)
 - 终态集合：`succeeded | failed | stopped`。轮询到这里就停。
 - `submitted`：**只有**声明了 `completion.doneWhen` 的 task 才会出现（退出 0 代表「已提交」，
   探针还没成功）；普通 task 不要依赖它。
-- service 另有 `starting` / `idle` / `stopping`；task UI 不关心。
+- service 另有 `starting` / `stopping`；task UI 不关心。**`idle` 不是状态**：空闲与否由
+  `LastActiveAt` 派生（供 reaper 判断），运行中的服务无论多久没流量都是 `running`。
 
 失败原因在 `error`，进程退出码在 `exitCode`。工具非零退出是 **`state: failed`（HTTP 仍是 200）**，
 不是 HTTP 错误。`blockedReason` 与 `error` 不同：它不是终态判决，只是「为什么还在等」。

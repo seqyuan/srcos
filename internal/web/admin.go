@@ -432,7 +432,7 @@ func stateClass(state string) string {
 	switch state {
 	case "running":
 		return "ok"
-	case "starting", "pending", "submitted", "idle":
+	case "starting", "pending", "submitted":
 		return "warn"
 	default:
 		return "bad"

@@ -2307,7 +2307,7 @@ func isReapable(inst *Instance) bool {
 		return false
 	}
 	switch inst.State {
-	case StateRunning, StateIdle, StateStarting:
+	case StateRunning, StateStarting:
 		return true
 	}
 	return false

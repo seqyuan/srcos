@@ -30,7 +30,6 @@ const (
 	StatePending   State = "pending"
 	StateStarting  State = "starting" // service: process up, healthcheck not yet green
 	StateRunning   State = "running"
-	StateIdle      State = "idle"      // service: running but no traffic past idleTTL
 	StateSubmitted State = "submitted" // task with a doneWhen probe: exit 0 means "submitted"
 	StateStopping  State = "stopping"
 	StateSucceeded State = "succeeded"

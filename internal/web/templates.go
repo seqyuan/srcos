@@ -222,7 +222,7 @@ func renderPlatform(p DashboardPlatform) string {
 				name = v.Tool
 			}
 			open := ""
-			if v.RoutePath != "" && (v.State == "running" || v.State == "idle") {
+			if v.RoutePath != "" && v.State == "running" {
 				open = fmt.Sprintf(`<a class="pf-open" href="%s/">打开</a>`, esc(v.RoutePath))
 			}
 			fmt.Fprintf(&b, `<div class="pf-row"><span class="tk-tag %s">%s</span><span class="pf-name">%s</span><span class="pf-tool mono">%s</span>%s<a class="pf-detail" href="/tasks/%s">详情</a><button type="button" class="pf-stop" onclick="pfStop(%s)">停止</button></div>`,

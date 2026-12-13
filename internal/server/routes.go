@@ -356,7 +356,7 @@ func routeEntryFrom(inst *runtime.Instance, fallback *runtime.IngressRoute) (rou
 	if inst.Kind != string(tool.KindService) {
 		return route.Entry{}, false
 	}
-	if inst.State != runtime.StateRunning && inst.State != runtime.StateIdle {
+	if inst.State != runtime.StateRunning {
 		return route.Entry{}, false
 	}
 	target, err := route.ParseTarget(inst.Endpoint)
@@ -514,7 +514,7 @@ func (s *Server) serveInstanceStatus(w http.ResponseWriter, r *http.Request, use
 	// A running instance that reached no route has a broken endpoint or an
 	// unpublished route; the outcome is a 404 either way, and inventing a page
 	// for it would hide the problem.
-	if inst.State == runtime.StateRunning || inst.State == runtime.StateIdle {
+	if inst.State == runtime.StateRunning {
 		return false
 	}
 
