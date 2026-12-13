@@ -28,7 +28,29 @@ SRCOS 不认识工具的实现，工具也不需要知道 SRCOS 的内部结构�
 | 形态 | 长驻服务（shiny、Jupyter、agent…） | 一次性任务（跑完即止） |
 | 生命周期 | 无限（`lifecycle.max_lifetime` 封顶），崩溃按 `lifecycle.restart` 重启 | `resources.walltime` 封顶（local systemd 用 `RuntimeMaxSec` 强制；SGE 用 `h_rt`），跑完即止，不重启 |
 | 对外端口 | 有（`ingress.port`，网关代理） | 无（只有退出码） |
-| 提交路径 / 资源限额 / 挂载隔离 | **完全相同** | **完全相同** |
+| 提交 / 资源校验 / 挂载隔离 / 审计 | 共用一条管线 | 共用一条管线 |
+
+差异只在 **kind 专属字段**（其余共用）。下表的"拒绝"是注册期硬错（§9），不是静默忽略：
+
+| 字段 | `kind: service` | `kind: task` |
+|---|---|---|
+| `entry` / `command` | 恰好给一个（必需） | 恰好给一个（必需） |
+| `environment` | 可选 | 可选 |
+| `resources.cpu` / `memory` | 必需 | 必需 |
+| `resources.walltime` | 可选（仅 SGE 租约种子；本地上限是 `lifecycle.max_lifetime`） | **必需**（local systemd / SGE / 降级 watchdog 强制） |
+| `ingress` | **必需** | 拒绝 |
+| `lifecycle` | **必需**（`backend: external` 除外） | 拒绝 |
+| `agent` | 可选 | 拒绝 |
+| `completion` | 拒绝（服务没有退出码可判） | 可选 |
+| `interface.inputs` | 可选 | 可选 |
+| `interface.outputs` | 拒绝（服务没有产物清单） | 可选 |
+| `requires_storages` | 可选（需 `sandbox: bwrap`） | 可选（需 `sandbox: bwrap`） |
+| `network` | 必须 `host`（网关经 loopback 探活/代理） | 可选（bwrap 默认 `none`） |
+| `workspace` / `home.init_from` | 可选 | 可选 |
+| `internal` | 拒绝（fan-out 只对 task 有意义） | 可选（仅校验，SRCOS 不执行） |
+
+**实例与队列规则**：一个 `(用户, 工具)` 只有**一个活实例**；同参启动是 no-op、不同参需显式
+`replace=true`（ADR-033）；任务队列按 `(用户, 工具)` **串行**（同一 workspace 的两个运行会争产物）。
 
 **"UI + 执行"成对时，注册两个工具**：一个 `kind: service` 的 UI 工具（如 `shiny-qc`），
 一个 `kind: task` 的执行工具（如 `qc-run`），让前者产生后者的任务。
@@ -156,8 +178,8 @@ ingress:                            # kind=service 必需
   # port: 3838
   healthcheck:
     path: "/"                       # 探活路径（不要与 backend_path 搞混）
-    timeout: "120s"                 # 单次探活超时
-    startup_grace: "180s"           # 冷启动宽限期
+    timeout: "120s"                 # 探活总窗口
+    startup_grace: "180s"           # 冷启动宽限期；实际等待取 max(timeout, grace)，不是两次相加
   backend_path: "/app"               # 可选：后端自己期望的前缀（默认在它自己的根）
   websocket: true                   # 可选，默认 true：是否允许协议升级穿过代理
   bwlimit: 10485760                 # 可选，字节/秒，0 = 不限（与静态卡片共用同一套限速）
@@ -220,10 +242,10 @@ home:
 | `float` | 数字框 | `number` | `min` / `max` |
 | `bool` | 开关 | `boolean` | — |
 | `enum` | 下拉框 | `string` | `values: [...]` **必需** |
-| `file` | 文件输入 | `string` | `from`（可选） |
-| `directory` | 目录输入 | `string` | `from`（可选） |
+| `file` | 文件输入 | `string` | `from`（可选）、`files`（可选） |
+| `directory` | 目录输入 | `string` | `from`（可选）、`files`（可选） |
 | `dirpath` | 目录输入 | `string` | 同 `directory`（annopi 兼容别名） |
-| **`path`** | **路径选择器** | `string` | **`from`（必需）**、`select` |
+| **`path`** | **路径选择器** | `string` | **`from`（必需）**、`select`、`files`（可选） |
 
 `type: path` 的附加字段：
 
@@ -231,6 +253,7 @@ home:
 |---|---|---|
 | `from` | ✅ | 一个或多个 storage id（逗号分隔）；必须是 `requires_storages` 的子集 |
 | `select` | — | `directory`（默认）\| `file` |
+| `files` | — | 选中目录内**必须存在**的文件名列表（仅纯文件名，注册期拒绝 `/`、`\`、`..`）；提交/启动时复核 |
 
 > **为什么需要 `path` 而不是复用 `directory`**：`path` 强制绑定 storage，从而保证
 > 「UI 里能选到的路径」=「沙箱里挂载了的路径」=「工具声明的需求」。三者不一致就会出现"选了却跑不了"。
@@ -397,7 +420,7 @@ CLI 内部等价于往 `$SRCOS_JOB_DIR/<job-name>/` 写同一份 `job.json`，�
 
 | # | 规则 | 为什么 |
 |---|---|---|
-| 1 | **幂等** —— 先查输出或 `.sign` 是否存在，存在则直接退出 0 | SRCOS 会重试失败任务；非幂等会重复计算或损坏产物 |
+| 1 | **幂等** —— 先查输出或 `.sign` 是否存在，存在则直接退出 0 | 失败任务可经 `flow retry` / `job run --force` / rerun 重跑（队列本身**不自动重试**）；非幂等会重复计算或损坏产物 |
 | 2 | **参数化** —— 所有可变值从 `$SRCOS_PARAM_*` 或 `$1` 取，**不硬编码路径** | 同一份 `work.sh` 要在不同用户、不同集群、不同 storage 下复用 |
 | 3 | **只写 `/workspace`**（和 `/home/<user>`） | 沙箱只挂载这两个可写路径；写别处会失败或污染环境 |
 | 4 | **退出码即状态** —— `0` 成功，非 `0` 失败 | SRCOS 据此判定重试或标记失败 |
@@ -721,6 +744,25 @@ SRCOS **只发布路由**，不启动、不停止、不回收：
 **`external.host` 目前必须是回环**（`127.0.0.1` / `::1` / `localhost`）：路由表只收回环端点
 （记录是本地进程可改的文件，回环限制是一道兵防线）。要转发**另一个主机**上的后端，
 今天用静态卡片，或在前面放一个 `ssh -L` 转发器。
+
+### 6.2 backend × 能力矩阵
+
+同一个 `interface` 在不同 backend 上能强制的能力不同。`local(降级)` 指没有 user systemd
+（plain child，ADR-014）；`external` 只转发，不拥有进程。
+
+| 能力 | `local`(systemd) | `local`(降级) | `sge` | `external` |
+|---|---|---|---|---|
+| `lifecycle.restart`（崩溃重启） | ✓ systemd `Restart=` | ✗ 无 unit 可重启 | ✗ 调度器拥有 | ✗ 不是 SRCOS 的进程 |
+| `lifecycle.max_lifetime` | ✓ reaper | ✓ reaper | ✓ reaper | ✗ |
+| `lifecycle.idle_ttl`（空闲回收） | ✓ | ✓ | ✗ 改由 `h_rt`（ADR-015） | ✗ |
+| 租约续期（`qalter h_rt`） | ✗ | ✗ | ✓ | ✗ |
+| `resources.walltime`（task） | ✓ `RuntimeMaxSec` | ✓ watchdog | ✓ `h_rt` | ✗ 无 unit |
+| `resources.gpu` | ✗ 未实现本地 | ✗ | ✓ `-l gpu=N` | ✗ |
+| `requires_storages` / agent 凭据 | ✓（bwrap 挂载） | ✓（宿主路径） | ✓（同挂载表） | ✗ 注册期拒绝 |
+| ingress 探活 | ✓ | ✓ | ✓ | ✓ |
+
+> 降级模式是调试路径：没有命名空间隔离（`sandbox: none`）也没有 systemd unit，
+> 资源上限靠 RLIMIT/watchdog，隔离靠 `Jail` 路径校验。生产推荐 user systemd + bwrap。
 
 ---
 

@@ -13,7 +13,8 @@
 
 > 「点运行」= 页面调用 **`POST /api/jobs`** 提交一个普通 task；之后页面轮询
 > **`GET /api/jobs/<id>`**、看 **`/logs`**、列 **`/artifacts`**、需要时 **`/cancel`**。
-> **没有第三种 RunUnit**：UI 是 `kind: service`（或任何静态页面），执行是 `kind: task`。
+> **没有第三种 RunUnit**：UI 是 `kind: service`，执行是 `kind: task`。静态页也一样：
+> 平台**不托管静态 UI**，一个静态 SPA 仍需要一个 service 进程来伺服它（或遗留静态卡片）。
 
 一个共享包可以同时注册 UI 与 task：
 
@@ -336,7 +337,8 @@ GET /api/paths?tool=<task-tool>&input=<path-input>&path=<sandbox-path>&select=<d
 允许：
 
 - UI 是一个 `kind: service` 工具（Shiny / Streamlit / 静态 SPA / 任意前端），
-  自行收集参数、自行呈现结果。
+  自行收集参数、自行呈现结果。**静态 SPA 也要一个 service 进程伺服**（平台不托管静态文件；
+  遗留静态卡片是手写指针，不是平台托管）。
 - 用户点「运行」→ 页面 `POST /api/jobs` → 轮询 / SSE / artifacts / cancel。
 - 页面上一次运行的状态只存在页面里；刷新丢失是正常行为（平台不持久化页面状态）。
 - 同一工具包里的 UI 与 task 用 `root: ..` 共享 `scripts/`、模板和静态资源。
@@ -353,7 +355,7 @@ GET /api/paths?tool=<task-tool>&input=<path-input>&path=<sandbox-path>&select=<d
 
 ## 10. 最小检查清单
 
-- [ ] 任务工具是 `kind: task`，UI 是 `kind: service`（或静态托管），**所有**被引用的 task 工具都有 Grant。
+- [ ] 任务工具是 `kind: task`，UI 是 `kind: service`（静态 SPA 也需 service 进程伺服），**所有**被引用的 task 工具都有 Grant。
 - [ ] `type: path` 的 `from` storage 已在部署的 `storages.yaml` 声明，且 task 工具是 `sandbox: bwrap`。
 - [ ] 提交用 `instanceId` 追踪；每次点击新的 `idempotencyKey`，重试复用同一个。
 - [ ] 轮询 `GET /api/jobs/<id>` 到 `succeeded|failed|stopped` 即停。
