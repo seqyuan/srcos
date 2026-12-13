@@ -1085,3 +1085,66 @@ interface:
 		t.Fatalf("err = %v, want the env-mapping collision rejection", err)
 	}
 }
+
+// TestLifecycleDefaults pins D3: an empty lifecycle gets safe ceilings
+// (restart=on-failure, max_lifetime=12h) rather than running forever, the
+// defaults are reported so the CLI can explain them, and an explicit
+// declaration is never overridden. idle_ttl stays opt-in (0).
+func TestLifecycleDefaults(t *testing.T) {
+	base := `
+schemaVersion: 1
+id: demo
+version: 0.1.0
+name: Demo
+kind: service
+backend: local
+entry: work.sh
+resources: {cpu: 1, memory: "1Gi"}
+ingress: {port: 8080}
+`
+	t.Run("empty lifecycle gets defaults", func(t *testing.T) {
+		dir := writeTool(t, map[string]string{"tool.yaml": base + "lifecycle: {}\n", "work.sh": minimalWork})
+		tl, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tl.Lifecycle.Restart != "on-failure" || tl.Lifecycle.MaxLifetime != "12h" {
+			t.Fatalf("defaults = %+v", tl.Lifecycle)
+		}
+		if tl.Lifecycle.IdleTTL != "" {
+			t.Fatalf("idle_ttl must stay opt-in, got %q", tl.Lifecycle.IdleTTL)
+		}
+		if len(tl.LifecycleDefaultsApplied()) != 2 {
+			t.Fatalf("defaults applied = %v", tl.LifecycleDefaultsApplied())
+		}
+	})
+	t.Run("explicit lifecycle is preserved", func(t *testing.T) {
+		dir := writeTool(t, map[string]string{
+			"tool.yaml": base + "lifecycle: {restart: never, max_lifetime: \"3h\", idle_ttl: \"30m\"}\n",
+			"work.sh":   minimalWork,
+		})
+		tl, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tl.Lifecycle.Restart != "never" || tl.Lifecycle.MaxLifetime != "3h" || tl.Lifecycle.IdleTTL != "30m" {
+			t.Fatalf("explicit values overridden: %+v", tl.Lifecycle)
+		}
+		if len(tl.LifecycleDefaultsApplied()) != 0 {
+			t.Fatalf("nothing was defaulted: %v", tl.LifecycleDefaultsApplied())
+		}
+	})
+	t.Run("partial lifecycle defaults only the empty field", func(t *testing.T) {
+		dir := writeTool(t, map[string]string{"tool.yaml": base + "lifecycle: {restart: always}\n", "work.sh": minimalWork})
+		tl, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tl.Lifecycle.Restart != "always" || tl.Lifecycle.MaxLifetime != "12h" {
+			t.Fatalf("partial = %+v", tl.Lifecycle)
+		}
+		if got := tl.LifecycleDefaultsApplied(); len(got) != 1 || got[0] != "max_lifetime=12h" {
+			t.Fatalf("defaults applied = %v", got)
+		}
+	})
+}

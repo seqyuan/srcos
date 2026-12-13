@@ -176,7 +176,17 @@ type Tool struct {
 	// Like Dir it is not part of tool.yaml: it describes the files, not the
 	// declaration.
 	Digest string `yaml:"-"`
+	// lifecycleDefaults records the lifecycle fields Validate filled with a
+	// platform default because the tool left them empty (D3). Not part of
+	// tool.yaml; the CLI prints it so a default ceiling is never silent.
+	lifecycleDefaults []string
 }
+
+// LifecycleDefaultsApplied reports the lifecycle fields Validate filled with a
+// platform default (restart=on-failure, max_lifetime=12h) because the tool left
+// them empty. `tool validate` / `tool list` print these so the default is
+// explained, not silently applied (D3).
+func (t *Tool) LifecycleDefaultsApplied() []string { return t.lifecycleDefaults }
 
 // AgentSpec declares what an agent hosted by this service needs from SRCOS
 // (A1). It exists so a hosted agent does not have to be handed a user-level
@@ -1263,6 +1273,19 @@ func (t *Tool) Validate() error {
 
 	// ── lifecycle / healthcheck ──────────────────────────────────────────
 	if t.Lifecycle != nil {
+		// D3: an empty lifecycle gets safe ceilings rather than running forever
+		// and never restarting. Only services may declare lifecycle (tasks and
+		// external are rejected above), so this is the service default. Record
+		// what was defaulted so the CLI can explain it instead of being silent.
+		t.lifecycleDefaults = nil
+		if t.Lifecycle.Restart == "" {
+			t.Lifecycle.Restart = "on-failure"
+			t.lifecycleDefaults = append(t.lifecycleDefaults, "restart=on-failure")
+		}
+		if t.Lifecycle.MaxLifetime == "" {
+			t.Lifecycle.MaxLifetime = "12h"
+			t.lifecycleDefaults = append(t.lifecycleDefaults, "max_lifetime=12h")
+		}
 		switch t.Lifecycle.Restart {
 		case "", "never", "no", "on-success", "on-failure", "on-abnormal", "on-watchdog", "on-abort", "always":
 		default:

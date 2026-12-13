@@ -74,9 +74,16 @@ func runToolCmd(args []string) {
 			return
 		}
 		fmt.Printf("%-20s %-8s %-12s %-8s %-7s %-9s %s\n", "ID", "VERSION", "DIGEST", "KIND", "SANDBOX", "BACKEND", "NAME")
+		var defaulted []string
 		for _, t := range tools {
 			fmt.Printf("%-20s %-8s %-12s %-8s %-7s %-9s %s\n",
 				t.ID, versionLabel(t.Version), tool.ShortDigest(t.Digest), t.Kind, t.Sandbox, t.Backend, t.Name)
+			if len(t.LifecycleDefaultsApplied()) > 0 {
+				defaulted = append(defaulted, t.ID)
+			}
+		}
+		if len(defaulted) > 0 {
+			fmt.Printf("\nlifecycle 默认值（restart=on-failure, max_lifetime=12h）应用于：%s\n", strings.Join(defaulted, ", "))
 		}
 
 	case "validate":
@@ -135,6 +142,9 @@ func validateOneTool(dir string, envs environment.Provider, envPath string) {
 	fmt.Printf("     digest   %s\n", t.ShortDigestOrDash())
 	fmt.Printf("     inputs   %d, outputs %d, storages %v\n",
 		len(t.Interface.Inputs), len(t.Interface.Outputs), t.RequiresStorages)
+	if defs := t.LifecycleDefaultsApplied(); len(defs) > 0 {
+		fmt.Printf("     lifecycle 默认值（未声明，平台补齐）：%s\n", strings.Join(defs, ", "))
+	}
 
 	path, ok, why := sandboxStatus(t)
 	if ok {

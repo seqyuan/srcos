@@ -161,10 +161,12 @@ ingress:                            # kind=service 必需
   backend_path: "/app"               # 可选：后端自己期望的前缀（默认在它自己的根）
   websocket: true                   # 可选，默认 true：是否允许协议升级穿过代理
   bwlimit: 10485760                 # 可选，字节/秒，0 = 不限（与静态卡片共用同一套限速）
-lifecycle:                          # kind=service 必需
-  restart: always                   # always | on-failure | never
-  max_lifetime: "12h"
-  idle_ttl: "1h"                     # sge backend 下被忽略（改由 h_rt 决定）
+lifecycle:                          # kind=service 必需（backend: external 除外）
+  restart: always                   # always | on-failure | never；留空默认 on-failure
+  max_lifetime: "12h"               # 留空默认 12h（避免服务永久占配额）
+  idle_ttl: "1h"                     # 留空默认 0（不空闲回收）；sge backend 下被忽略（改由 h_rt 决定）
+# 空 lifecycle（`lifecycle: {}`）取上述默认值，`tool validate` / `tool list` 会打印补齐了哪些。
+# 降级 local（无 user systemd）不执行 restart（没有 unit 可重启）；max_lifetime 仍由 reaper 执行。
 
 # ── 转发一个已经跑着的后端（另一种 kind: service 的形态）──────
 # backend: external
